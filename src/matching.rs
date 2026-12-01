@@ -15,7 +15,7 @@ const PAGE_BYTES: usize = 2 * 1024 * 1024;
 const EXPORT_BYTES: usize = 64 * 1024 * 1024;
 const EXPORT_PAGES: usize = 128;
 const EVIDENCE_ENTRIES: usize = 256;
-const LEDGER_FIELDS: &str = "ID,EntryID,Division,Account,EntryNumber,FinancialYear,FinancialPeriod,JournalCode,GLAccountCode,LineNumber,Type,Date,AmountDC,AmountFC,Currency,InvoiceNumber,YourRef,Description";
+const LEDGER_FIELDS: &str = "ID,EntryID,Division,Account,EntryNumber,FinancialYear,FinancialPeriod,JournalCode,GLAccountCode,LineNumber,Type,Date,AmountDC,AmountFC,Currency,InvoiceNumber,YourRef,Description,Notes";
 
 #[derive(Serialize)]
 pub struct InvoiceMatchesResult {
@@ -92,6 +92,7 @@ struct LedgerLine {
     invoice_number: Option<i64>,
     your_ref: Option<String>,
     description: Option<String>,
+    notes: Option<String>,
 }
 
 impl LedgerLine {

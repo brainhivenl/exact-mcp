@@ -12,7 +12,7 @@ use crate::invoice;
 use crate::store::Administration;
 
 pub(crate) const ACCOUNT_FIELDS: &str = "ID,Division,Code,Description,Type,TypeDescription,BalanceSide,BalanceType,IsBlocked,UseCostcenter,UseCostunit,Costcenter,Costunit,VATCode";
-const LINE_FIELDS: &str = "ID,EntryID,Division,GLAccount,GLAccountCode,Account,AccountCode,AccountName,EntryNumber,FinancialYear,FinancialPeriod,JournalCode,JournalDescription,LineNumber,Type,Status,Date,AmountDC,AmountFC,Currency,InvoiceNumber,YourRef,Description";
+const LINE_FIELDS: &str = "ID,EntryID,Division,GLAccount,GLAccountCode,Account,AccountCode,AccountName,EntryNumber,FinancialYear,FinancialPeriod,JournalCode,JournalDescription,LineNumber,Type,Status,Date,AmountDC,AmountFC,Currency,InvoiceNumber,YourRef,Description,Notes";
 
 #[derive(Default, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -157,6 +157,7 @@ struct LedgerLine {
     invoice_number: Option<i64>,
     your_ref: Option<String>,
     description: Option<String>,
+    notes: Option<String>,
 }
 
 impl LedgerLine {

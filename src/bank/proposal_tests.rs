@@ -149,6 +149,39 @@ async fn bank_proposal_candidates_are_not_selected_and_pending_budget_excludes_a
     assert!(result["allocation_evidence"].as_array().unwrap().is_empty());
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn proposal_reads_unshortened_notes_but_does_not_match_across_fields_or_other_lines() {
+    for (ending, matched) in [("INV-001", true), ("other text", false)] {
+        let mut bodies = sources();
+        for (page, row) in [(3, 0), (6, 0), (7, 0), (7, 1), (7, 2)] {
+            bodies[page]["d"][row]["Description"] = json!("Short description");
+        }
+        let notes = format!("  {}\r\n{}  ", "long text ".repeat(80), ending);
+        bodies[7]["d"][1]["Notes"] = json!(notes);
+        bodies[7]["d"][2]["Notes"] = json!("Unrelated line: INV-001");
+        bodies[7]["d"][0]["YourRef"] = json!("CROSS");
+        bodies[7]["d"][0]["Description"] = json!("FIELD");
+        bodies[4]["d"]
+            .as_array_mut()
+            .unwrap()
+            .push(report("2", 3002, 1));
+        let mut cross_field = header(402, 3002);
+        cross_field["YourRef"] = json!("CROSS FIELD");
+        bodies[9]["d"].as_array_mut().unwrap().push(cross_field);
+        let result = run(bodies, args()).await;
+        let groups = result["candidate_groups"].as_array().unwrap();
+        for candidate in groups {
+            assert_eq!(
+                candidate["reference_literal_present"],
+                matched && candidate["header_candidates"][0]["your_ref"] == "INV-001"
+            );
+        }
+        assert_eq!(
+            result["bank_transaction"]["booking_lines"][0]["notes"],
+            notes
+        );
+    }
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bank_proposal_mixed_invoice_and_explicit_gl_splits_reconcile_without_applying_or_authorizing()
  {
     let mut a = args();

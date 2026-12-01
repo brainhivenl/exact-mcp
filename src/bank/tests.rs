@@ -83,6 +83,9 @@ fn scenario() -> Vec<Reply> {
             control["Account"] = json!(id(900));
             control["OffsetID"] = json!(id(205));
         }
+        if index == 1 {
+            source["Notes"] = json!(format!("  {}\r\nEnd of memo  ", "long text ".repeat(80)));
+        }
         sources.push(source);
         controls.push(control);
     }
@@ -276,6 +279,14 @@ async fn reconstructs_four_unassigned_plus_one_open_ap_with_explicit_offsets_onl
         vec![json!(id(201)), json!(id(301)), json!(id(302))]
     );
     assert_eq!(split["booking_lines"][0]["vat_percentage"], "0.21");
+    assert_eq!(split["notes"], Value::Null);
+    assert_eq!(
+        split["booking_lines"][0]["description"],
+        "Invented untrusted posting"
+    );
+    let memo = format!("  {}\r\nEnd of memo  ", "long text ".repeat(80));
+    assert_eq!(split["booking_lines"][0]["notes"], memo);
+    assert_eq!(split["evidence"][0]["posting"]["notes"], memo);
     assert_eq!(
         split["booking_lines"][0]["vat_amount_transaction_currency"],
         "-1.75"
@@ -293,6 +304,9 @@ async fn reconstructs_four_unassigned_plus_one_open_ap_with_explicit_offsets_onl
                 .get("$filter")
                 .is_some_and(|filter| filter.contains("Status"))
         );
+        if url.path().ends_with("TransactionLines") {
+            assert!(selection.split(',').any(|field| field == "Notes"));
+        }
         if url.path().ends_with("Journals") {
             assert!(selection.split(',').any(|field| field == "Description"));
             assert!(!selection.contains("JournalDescription"));

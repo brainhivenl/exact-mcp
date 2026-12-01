@@ -666,8 +666,11 @@ async fn preview_persists_only_a_private_unapproved_expiring_plan() {
         "/api/v1/42/financialtransaction/TransactionLines",
         vec![json!({"ID":id(201),"EntryID":id(1001),"Division":42})],
     )];
-    replies.extend(inspect_replies(&snapshot()));
-    replies.extend(capture_replies(&snapshot()));
+    let mut source = snapshot();
+    let notes = format!("  {}\r\nEnd of memo  ", "long text ".repeat(80));
+    source.native.get_mut(&id(201)).unwrap()["Notes"] = json!(notes);
+    replies.extend(inspect_replies(&source));
+    replies.extend(capture_replies(&source));
     let (d, server, _client) = fixture(replies).await;
     prepare(d.path().into(), selection()).await.unwrap();
     let folders: Vec<_> = fs::read_dir(d.path().join("bank-ui"))
@@ -680,6 +683,7 @@ async fn preview_persists_only_a_private_unapproved_expiring_plan() {
     assert_eq!(plan.version, 1);
     valid_time(&plan).unwrap();
     assert_eq!(preview(&plan).unwrap()["posting_date"], "2025-01-01");
+    assert_eq!(preview(&plan).unwrap()["notes_untrusted"], notes);
     assert_eq!(preview(&plan).unwrap()["authorizes_execution"], false);
     assert!(!folders[0].join("approved.json").exists());
     assert!(!folders[0].join("save-reserved.json").exists());

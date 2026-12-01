@@ -9,7 +9,7 @@ use crate::financial::{ExactDate, Money};
 use crate::invoice;
 use crate::store::Administration;
 
-const LINE_FIELDS: &str = "ID,EntryID,Division,Account,AccountCode,AccountName,EntryNumber,FinancialYear,FinancialPeriod,JournalCode,JournalDescription,GLAccount,GLAccountCode,GLAccountDescription,LineNumber,LineType,Type,Status,Date,AmountDC,AmountFC,Currency,InvoiceNumber,YourRef,Description,OffsetID";
+const LINE_FIELDS: &str = "ID,EntryID,Division,Account,AccountCode,AccountName,EntryNumber,FinancialYear,FinancialPeriod,JournalCode,JournalDescription,GLAccount,GLAccountCode,GLAccountDescription,LineNumber,LineType,Type,Status,Date,AmountDC,AmountFC,Currency,InvoiceNumber,YourRef,Description,Notes,OffsetID";
 const JOURNAL_FIELDS: &str = "ID,Division,Code,Description,Type,Currency,AllowVariableCurrency,GLAccount,GLAccountCode,GLAccountDescription,BankAccountDescription,PaymentServiceProviderName";
 
 #[derive(Deserialize, JsonSchema)]
@@ -79,6 +79,7 @@ struct PostingLine {
     invoice_number: Option<i64>,
     your_ref: Option<String>,
     description: Option<String>,
+    notes: Option<String>,
     #[serde(rename(deserialize = "OffsetID"))]
     offset_line_id: Option<Uuid>,
 }

@@ -3314,6 +3314,7 @@ async fn invoice_matches_read_every_xml_page_filter_codes_exactly_and_keep_ambig
     second["ID"] = json!("88888888-8888-8888-8888-888888888888");
     second["LineNumber"] = json!(2);
     second["AmountDC"] = json!(-42.125);
+    second["Notes"] = json!("  First line\r\nSecond line  ");
     responses.push(Response::json(
         json!({"d":{"results":[first],"__next":"?page=2"}}),
     ));
@@ -3347,6 +3348,11 @@ async fn invoice_matches_read_every_xml_page_filter_codes_exactly_and_keep_ambig
         .unwrap();
     assert_eq!(bank["resolution"], "ambiguous_ledger_lines");
     assert_eq!(bank["candidates"].as_array().unwrap().len(), 2);
+    assert!(bank["candidates"][0]["notes"].is_null());
+    assert_eq!(
+        bank["candidates"][1]["notes"],
+        "  First line\r\nSecond line  "
+    );
     assert_eq!(result["default_currency"], "EUR");
     assert_eq!(result["entry"]["currency"], "USD");
     assert!(
@@ -4059,8 +4065,11 @@ fn payment_setup(line: Value, journal: Value) -> Vec<Response> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn payment_details_preserve_posting_amounts_currency_journal_and_explicit_same_entry_offset()
 {
-    let line = payment_line();
+    let mut line = payment_line();
+    let notes = format!("  {}\r\nEnd of memo  ", "long text ".repeat(80));
+    line["Notes"] = json!(notes);
     let mut offset = line.clone();
+    offset["Notes"] = Value::Null;
     offset["ID"] = line["OffsetID"].clone();
     offset["OffsetID"] = Value::Null;
     offset["Account"] = Value::Null;
@@ -4088,6 +4097,8 @@ async fn payment_details_preserve_posting_amounts_currency_journal_and_explicit_
     assert_eq!(result["posting"]["status_code"], 50);
     assert_eq!(result["offset_resolution"], "resolved_same_entry_reference");
     assert!(result["offset_line"]["account_id"].is_null());
+    assert_eq!(result["posting"]["notes"], notes);
+    assert!(result["offset_line"]["notes"].is_null());
     assert!(result.get("paid_amount").is_none());
     assert!(
         result["interpretation"]
@@ -4106,6 +4117,9 @@ async fn payment_details_preserve_posting_amounts_currency_journal_and_explicit_
         let p: HashMap<_, _> = url.query_pairs().into_owned().collect();
         assert!(!p["$select"].contains("IBAN"));
         assert!(!p["$select"].contains("BankAccountIncludingMask"));
+        if index == 0 || index == 3 {
+            assert!(p["$select"].split(',').any(|field| field == "Notes"));
+        }
         if index == 0 {
             assert_eq!(
                 p["$filter"],
@@ -4401,6 +4415,7 @@ async fn ledger_totals_cover_all_pages_statuses_signs_and_currencies_before_row_
         first["Date"] = json!("2025-01-01");
         first["Currency"] = json!("USD");
         first["AmountFC"] = json!(1000);
+        first["Notes"] = json!("  First line\r\nSecond line  ");
         let mut second = ledger_line("22222222-aaaa-aaaa-aaaa-aaaaaaaaaaaa", json!(-0.1), 1, 20);
         second["Date"] = json!("2025-02-01");
         second["Currency"] = json!("GBP");
@@ -4457,6 +4472,14 @@ async fn ledger_totals_cover_all_pages_statuses_signs_and_currencies_before_row_
             );
             assert_eq!(result["has_more"], true);
             assert_eq!(result["next_offset"], offset + 1);
+            assert_eq!(
+                result["transactions"][0]["notes"],
+                if offset == 0 {
+                    json!("  First line\r\nSecond line  ")
+                } else {
+                    Value::Null
+                }
+            );
         }
         let base = server.base.clone();
         let requests = server.finish();

@@ -27,7 +27,7 @@ mod tests;
 
 const JOURNAL_FIELDS: &str = "ID,Division,Code,Type,GLAccount,Description";
 const GL_FIELDS: &str = "ID,Division,Code,Description,Type";
-const LINE_FIELDS: &str = "ID,EntryID,Division,Account,AccountCode,AccountName,EntryNumber,FinancialYear,FinancialPeriod,JournalCode,JournalDescription,GLAccount,GLAccountCode,GLAccountDescription,LineNumber,LineType,Type,Status,Date,AmountDC,AmountFC,Currency,InvoiceNumber,YourRef,Description,OffsetID,VATCode,VATPercentage,AmountVATFC,AmountVATBaseFC";
+const LINE_FIELDS: &str = "ID,EntryID,Division,Account,AccountCode,AccountName,EntryNumber,FinancialYear,FinancialPeriod,JournalCode,JournalDescription,GLAccount,GLAccountCode,GLAccountDescription,LineNumber,LineType,Type,Status,Date,AmountDC,AmountFC,Currency,InvoiceNumber,YourRef,Description,Notes,OffsetID,VATCode,VATPercentage,AmountVATFC,AmountVATBaseFC";
 const REPORT_FIELDS: &str = "HID,AccountId,EntryNumber,JournalCode,Amount,AmountInTransit,CurrencyCode,InvoiceDate,InvoiceNumber,YourRef,Description";
 const BATCH_SIZE: usize = 20;
 
@@ -220,6 +220,7 @@ struct PostingLine {
     invoice_number: Option<i64>,
     your_ref: Option<String>,
     description: Option<String>,
+    notes: Option<String>,
     #[serde(rename(deserialize = "OffsetID"))]
     offset_line_id: Option<Uuid>,
     #[serde(rename(deserialize = "VATCode"))]
