@@ -15,8 +15,8 @@ use crate::store::Administration;
 
 #[derive(Clone)]
 pub struct Backend {
-    client: ExactClient,
-    administration: Administration,
+    pub(crate) client: ExactClient,
+    pub(crate) administration: Administration,
     draft_writes: std::sync::Arc<tokio::sync::Mutex<()>>,
 }
 

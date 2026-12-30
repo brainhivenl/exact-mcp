@@ -200,11 +200,14 @@ fn stdio_handshake_discovery_and_financial_queries_are_read_only() {
     assert!(info["result"]["capabilities"]["tools"].is_object());
     let discovery = process.request(2, "tools/list", json!({}));
     let tools = discovery["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 39);
+    assert_eq!(tools.len(), 45);
     for tool in tools {
         assert_eq!(
             tool["annotations"]["readOnlyHint"],
-            tool["name"] != "download_invoice_pdf"
+            tool["name"] != "prepare_purchase_document"
+                && tool["name"] != "preview_purchase_invoice"
+                && tool["name"] != "execute_purchase_invoice"
+                && tool["name"] != "download_invoice_pdf"
                 && tool["name"] != "download_purchase_document_pdf"
                 && tool["name"] != "preview_bank_ui_classification"
                 && tool["name"] != "execute_bank_ui_classification"
@@ -218,12 +221,16 @@ fn stdio_handshake_discovery_and_financial_queries_are_read_only() {
                 tool["name"].as_str(),
                 Some(
                     "execute_bank_ui_classification"
+                        | "execute_purchase_invoice"
                         | "update_draft_invoice"
                         | "update_draft_invoice_line"
                 )
             )
         );
-        if tool["name"] == "download_invoice_pdf"
+        if tool["name"] == "prepare_purchase_document"
+            || tool["name"] == "preview_purchase_invoice"
+            || tool["name"] == "execute_purchase_invoice"
+            || tool["name"] == "download_invoice_pdf"
             || tool["name"] == "download_purchase_document_pdf"
             || tool["name"] == "preview_bank_ui_classification"
             || tool["name"] == "execute_bank_ui_classification"
@@ -237,6 +244,12 @@ fn stdio_handshake_discovery_and_financial_queries_are_read_only() {
             tool["name"].as_str(),
             Some(
                 "search_accounts"
+                    | "prepare_purchase_document"
+                    | "find_purchase_suppliers"
+                    | "get_purchase_booking_history"
+                    | "preview_purchase_invoice"
+                    | "execute_purchase_invoice"
+                    | "get_purchase_invoice_operation"
                     | "create_draft_invoice"
                     | "update_draft_invoice"
                     | "update_draft_invoice_line"
@@ -702,6 +715,10 @@ fn stdio_tool_errors_and_administration_changes_do_not_require_api_access() {
 }
 
 fn accept_request(listener: &TcpListener) -> (std::net::TcpStream, String) {
+    let (stream, target, _) = accept_body(listener);
+    (stream, target)
+}
+fn accept_body(listener: &TcpListener) -> (std::net::TcpStream, String, Vec<u8>) {
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut stream = loop {
         match listener.accept() {
@@ -736,7 +753,7 @@ fn accept_request(listener: &TcpListener) -> (std::net::TcpStream, String) {
     let mut body = vec![0; length];
     reader.read_exact(&mut body).unwrap();
     drop(reader);
-    (stream, target)
+    (stream, target, body)
 }
 
 fn send_response(stream: &mut std::net::TcpStream, body: Value) {
@@ -2088,56 +2105,61 @@ fn stdio_purchase_duplicate_assessment_returns_evidence_not_booking_clearance() 
     assert!(!directory.join("downloads").exists());
 }
 
+fn purchase_fixtures() -> Vec<(&'static str, Value)> {
+    let gl = "22222222-2222-2222-2222-222222222222";
+    let vat = "33333333-3333-3333-3333-333333333333";
+    let rate = "44444444-4444-4444-4444-444444444444";
+    vec![
+        (
+            "/crm/Accounts?",
+            json!({"d":[{"ID":ACCOUNT_ID,"Division":42,"Code":" 001 ","IsSupplier":true,"Blocked":false,"StartDate":"2000-01-01","EndDate":"2100-12-31"}]}),
+        ),
+        ("/purchaseentry/PurchaseEntries?", json!({"d":[]})),
+        ("/documents/Documents?", json!({"d":[]})),
+        (
+            "/financial/Journals?",
+            json!({"d":[{"ID":ACCOUNT_ID,"Division":42,"Code":"P1","Type":22,"IsBlocked":false,"Currency":"EUR","AllowVariableCurrency":false}]}),
+        ),
+        (
+            "/financial/FinancialPeriods?",
+            json!({"d":[{"ID":ACCOUNT_ID,"Division":42,"FinYear":2025,"FinPeriod":1,"StartDate":"2025-01-01","EndDate":"2025-01-31"}]}),
+        ),
+        (
+            "/read/financial/JournalStatusList?",
+            json!({"d":[{"Journal":"P1","Year":2025,"Period":1,"Status":0}]}),
+        ),
+        (
+            "/system/Divisions?",
+            json!({"d":[{"Code":42,"Currency":"EUR"}]}),
+        ),
+        (
+            "/financial/GLAccounts?",
+            json!({"d":[{"ID":gl,"Division":42,"Code":"4000","Type":120,"IsBlocked":false,"UseCostcenter":0,"UseCostunit":0}]}),
+        ),
+        (
+            "/vat/VATCodes?",
+            json!({"d":[{"ID":vat,"Division":42,"Code":"V1","Type":"E","IsBlocked":false,"VATTransactionType":"P","Charged":false,"CalculationBasis":0}]}),
+        ),
+        (
+            "/vat/VatPercentages?",
+            json!({"d":[{"ID":rate,"Division":42,"VATCodeID":vat,"StartDate":"2000-01-01","EndDate":"2100-12-31","Type":0,"Percentage":0.21}]}),
+        ),
+        (
+            "/general/Currencies?",
+            json!({"d":[{"Code":"EUR","Description":"Euro"}]}),
+        ),
+    ]
+}
+
 #[test]
 fn stdio_purchase_preflight_reports_evidence_unknowns_and_blockers_without_booking() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let gl = "22222222-2222-2222-2222-222222222222";
-    let vat = "33333333-3333-3333-3333-333333333333";
-    let rate = "44444444-4444-4444-4444-444444444444";
     let api = thread::spawn(move || {
         for _ in 0..2 {
-            let responses = [
-                (
-                    "/crm/Accounts?",
-                    json!({"d":[{"ID":ACCOUNT_ID,"Division":42,"Code":" 001 ","IsSupplier":true,"Blocked":false,"StartDate":"2000-01-01","EndDate":"2100-12-31"}]}),
-                ),
-                ("/purchaseentry/PurchaseEntries?", json!({"d":[]})),
-                ("/documents/Documents?", json!({"d":[]})),
-                (
-                    "/financial/Journals?",
-                    json!({"d":[{"ID":ACCOUNT_ID,"Division":42,"Code":"P1","Type":22,"IsBlocked":false,"Currency":"EUR","AllowVariableCurrency":false}]}),
-                ),
-                (
-                    "/financial/FinancialPeriods?",
-                    json!({"d":[{"ID":ACCOUNT_ID,"Division":42,"FinYear":2025,"FinPeriod":1,"StartDate":"2025-01-01","EndDate":"2025-01-31"}]}),
-                ),
-                (
-                    "/read/financial/JournalStatusList?",
-                    json!({"d":[{"Journal":"P1","Year":2025,"Period":1,"Status":0}]}),
-                ),
-                (
-                    "/system/Divisions?",
-                    json!({"d":[{"Code":42,"Currency":"EUR"}]}),
-                ),
-                (
-                    "/financial/GLAccounts?",
-                    json!({"d":[{"ID":gl,"Division":42,"Code":"4000","Type":120,"IsBlocked":false,"UseCostcenter":0,"UseCostunit":0}]}),
-                ),
-                (
-                    "/vat/VATCodes?",
-                    json!({"d":[{"ID":vat,"Division":42,"Code":"V1","Type":"E","IsBlocked":false,"VATTransactionType":"P","Charged":false,"CalculationBasis":0}]}),
-                ),
-                (
-                    "/vat/VatPercentages?",
-                    json!({"d":[{"ID":rate,"Division":42,"VATCodeID":vat,"StartDate":"2000-01-01","EndDate":"2100-12-31","Type":0,"Percentage":0.21}]}),
-                ),
-                (
-                    "/general/Currencies?",
-                    json!({"d":[{"Code":"EUR","Description":"Euro"}]}),
-                ),
-            ];
+            let responses = purchase_fixtures();
             for (path, body) in responses {
                 let (mut stream, target) = accept_request(&listener);
                 assert!(
@@ -2532,4 +2554,242 @@ fn stdio_sales_draft_creation_and_header_edit_write_without_an_approval_ceremony
     assert!(!edited.to_string().contains("fixture-access-token"));
     api.join().unwrap();
     process.shutdown();
+}
+
+#[test]
+fn stdio_purchase_upload_and_booking_is_confirmed_verified_and_single_use() {
+    purchase_flow(None);
+}
+#[test]
+fn stdio_purchase_lost_responses_are_not_retried() {
+    for post in 1..=3 {
+        purchase_flow(Some(PurchaseFailure::LostResponse(post)));
+    }
+}
+#[test]
+fn stdio_purchase_different_saved_rate_is_never_reported_as_verified() {
+    purchase_flow(Some(PurchaseFailure::DifferentRate));
+}
+#[derive(Copy, Clone, PartialEq)]
+enum PurchaseFailure {
+    LostResponse(usize),
+    DifferentRate,
+}
+fn purchase_flow(failure: Option<PurchaseFailure>) {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let gl = "22222222-2222-2222-2222-222222222222";
+    let doc = "55555555-5555-5555-5555-555555555555";
+    let attachment = "66666666-6666-6666-6666-666666666666";
+    let entry = "77777777-7777-7777-7777-777777777777";
+    let pdf = "%PDF-1.7\nSynthetic invoice\n%%EOF\n";
+    let api = thread::spawn(move || {
+        let mut posts = 0;
+        let mut downloads = 0;
+        let fixtures = purchase_fixtures();
+        let document = json!({"ID":doc,"Division":42,"Subject":"Inkoop NEW-0001","Type":20,"Account":ACCOUNT_ID,"ProposedEntryStatus":20});
+        let file =
+            json!({"ID":attachment,"Document":doc,"FileName":"test.pdf","FileSize":pdf.len()});
+        let rate = if failure == Some(PurchaseFailure::DifferentRate) {
+            0.09
+        } else {
+            0.21
+        };
+        let line = json!({"VATPercentage":rate,"ID":gl,"EntryID":entry,"Division":42,"LineNumber":1,"GLAccount":gl,"Description":"Service","VATCode":"V1","AmountFC":100,"VATAmountFC":21});
+        let header = json!({"EntryID":entry,"EntryNumber":987,"Supplier":ACCOUNT_ID,"Document":doc,"Journal":"P1","YourRef":"NEW-0001","Currency":"EUR","ReportingYear":2025,"ReportingPeriod":1,"EntryDate":"2025-01-01","Type":30,"Status":20,"Division":42,"AmountFC":-121,"VATAmountFC":-21});
+        loop {
+            let (mut stream, target, body) = accept_body(&listener);
+            if target.starts_with("POST ") {
+                posts += 1;
+                let value: Value = serde_json::from_slice(&body).unwrap();
+                let response = match posts {
+                    1 => {
+                        assert!(target.contains("/42/documents/Documents "));
+                        assert_eq!(value["Account"], ACCOUNT_ID);
+                        assert_eq!(value["Type"], 20);
+                        json!({"d":document})
+                    }
+                    2 => {
+                        assert!(target.contains("/42/documents/DocumentAttachments "));
+                        assert_eq!(value["Document"], doc);
+                        assert_eq!(value["Attachment"], STANDARD.encode(pdf));
+                        json!({"d":{"results":[file]}})
+                    }
+                    3 => {
+                        assert!(target.contains("/42/purchaseentry/PurchaseEntries "));
+                        assert_eq!(value["Supplier"], ACCOUNT_ID);
+                        assert_eq!(value["Document"], doc);
+                        assert_eq!(value["YourRef"], "NEW-0001");
+                        assert_eq!(
+                            value["PurchaseEntryLines"][0]["AmountFC"].to_string(),
+                            "100.00"
+                        );
+                        assert_eq!(
+                            value["PurchaseEntryLines"][0]["VATAmountFC"].to_string(),
+                            "21.00"
+                        );
+                        assert!(value.get("AmountFC").is_none());
+                        json!({"d":header})
+                    }
+                    _ => panic!("Unexpected retry"),
+                };
+                if failure == Some(PurchaseFailure::LostResponse(posts)) {
+                    break;
+                }
+                send_response(&mut stream, response);
+                continue;
+            }
+            assert!(target.starts_with("GET "));
+            if target.contains("/docs/SysAttachment.aspx?") {
+                downloads += 1;
+                write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{pdf}",pdf.len()).unwrap();
+                continue;
+            }
+            let response = if target.contains("/documents/DocumentAttachments?") {
+                if posts >= 2 {
+                    json!({"d":[file]})
+                } else {
+                    json!({"d":[]})
+                }
+            } else if posts >= 1 && target.contains("/documents/Documents?") {
+                json!({"d":[document]})
+            } else if posts == 3 && target.contains("/purchaseentry/PurchaseEntries?") {
+                json!({"d":[header]})
+            } else if posts == 3 && target.contains("/purchaseentry/PurchaseEntryLines?") {
+                json!({"d":[line]})
+            } else if target.contains("/crm/Accounts?") {
+                json!({"d":[{"ID":ACCOUNT_ID,"Division":42,"Name":"Fixture","Code":"001","IsSupplier":true,"Blocked":false,"VATNumber":"NL-001","ChamberOfCommerce":"001"}]})
+            } else {
+                fixtures
+                    .iter()
+                    .find(|(path, _)| target.contains(path))
+                    .unwrap_or_else(|| panic!("Unexpected {target}"))
+                    .1
+                    .clone()
+            };
+            send_response(&mut stream, response);
+            if (downloads == 3 || failure == Some(PurchaseFailure::DifferentRate))
+                && target.contains("PurchaseEntryLines")
+            {
+                break;
+            }
+        }
+        assert_eq!(
+            posts,
+            match failure {
+                Some(PurchaseFailure::LostResponse(n)) => n,
+                _ => 3,
+            }
+        );
+    });
+    let (root, directory, _) = fixture_session(&base);
+    let path = root.path().join("test.pdf");
+    std::fs::write(&path, pdf).unwrap();
+    let mut process = McpProcess::start(&directory);
+    process.initialize();
+    let call = |process: &mut McpProcess, name: &str, args: Value| {
+        let response = process.request(2, "tools/call", json!({"name":name,"arguments":args}));
+        assert_ne!(response["result"]["isError"], true, "{response}");
+        response["result"]["structuredContent"].clone()
+    };
+    let staged = call(
+        &mut process,
+        "prepare_purchase_document",
+        json!({"path":path}),
+    );
+    std::fs::remove_file(path).unwrap();
+    let suppliers = call(
+        &mut process,
+        "find_purchase_suppliers",
+        json!({"vat_number":"nl001","chamber_of_commerce":"002"}),
+    );
+    assert_eq!(suppliers["candidates"][0]["matches"], json!(["vat_number"]));
+    assert_eq!(
+        suppliers["candidates"][0]["differences"],
+        json!(["chamber_of_commerce"])
+    );
+    let input = json!({"staged_id":staged["document"]["staged_id"],"supplier_evidence":"Matched VAT","classification_evidence":"Service expense","source_lines":[{"description":"Service","net":"100.00","booking_lines":[1]}],"proposal":{"account_id":ACCOUNT_ID,"supplier_invoice_reference":"NEW-0001","document_kind":"purchase_invoice","invoice_date":"2025-01-01","financial_year":2025,"financial_period":1,"journal_code":"P1","currency":"EUR","gross_amount_transaction_currency":"121.00","lines":[{"gl_account_id":gl,"description":"Service","net_amount_transaction_currency":"100.00","supplier_vat_amount_transaction_currency":"21.00","vat_code":"V1","vat_percentage":"0.21"}]}});
+    if failure.is_none() {
+        let mut wrong_vat = input.clone();
+        wrong_vat["proposal"]["lines"][0]["supplier_vat_amount_transaction_currency"] =
+            json!("20.99");
+        wrong_vat["proposal"]["gross_amount_transaction_currency"] = json!("120.99");
+        let blocked = call(&mut process, "preview_purchase_invoice", wrong_vat);
+        assert_eq!(blocked["status"], "blocked");
+        assert!(blocked.get("preview_id").is_none());
+        assert!(
+            blocked["review"]["checks"]["write_blockers"]
+                .as_array()
+                .is_some_and(|items| !items.is_empty())
+        );
+    }
+    let preview = call(&mut process, "preview_purchase_invoice", input.clone());
+    assert_eq!(preview["status"], "requires_confirmation", "{preview}");
+    let mut args = json!({"preview_id":preview["preview_id"]});
+    assert_eq!(
+        call(&mut process, "execute_purchase_invoice", args.clone())["status"],
+        "requires_confirmation"
+    );
+    if failure.is_none() {
+        let another = call(&mut process, "preview_purchase_invoice", input);
+        let cancelled = call(
+            &mut process,
+            "execute_purchase_invoice",
+            json!({"preview_id":another["preview_id"],"confirmation":{"approved":false,"via":"chat","user_response":"No"}}),
+        );
+        assert_eq!(cancelled["status"], "cancelled");
+        assert_eq!(
+            call(
+                &mut process,
+                "execute_purchase_invoice",
+                json!({"preview_id":another["preview_id"],"confirmation":{"approved":true,"via":"chat","user_response":"Yes"}})
+            )["status"],
+            "cancelled"
+        );
+    }
+    args["confirmation"] =
+        json!({"approved":true,"via":"chat","user_response":"Yes, book this test invoice"});
+    let result = call(&mut process, "execute_purchase_invoice", args.clone());
+    let expected = match failure {
+        None => "verified",
+        Some(PurchaseFailure::LostResponse(_)) => "outcome_unknown",
+        Some(PurchaseFailure::DifferentRate) => "partial_or_unverified",
+    };
+    assert_eq!(result["status"], expected, "{result}");
+    if failure.is_none() {
+        assert_eq!(result["entry_number"], 987);
+        assert_eq!(result["attachment_id"], attachment);
+    }
+    process.shutdown();
+    let mut process = McpProcess::start(&directory);
+    process.initialize();
+    assert_eq!(
+        call(&mut process, "execute_purchase_invoice", args)["status"],
+        expected
+    );
+    if failure.is_none() {
+        let history = call(
+            &mut process,
+            "get_purchase_booking_history",
+            json!({"account_id":ACCOUNT_ID}),
+        );
+        assert_eq!(history["frequencies"][0]["entries"], 1);
+    }
+    let op = call(
+        &mut process,
+        "get_purchase_invoice_operation",
+        json!({"preview_id":preview["preview_id"],"recheck":failure.is_none()}),
+    );
+    assert_eq!(op["status"], expected);
+    if failure.is_some() {
+        assert!(op["error"].is_string());
+    }
+    if failure.is_none() {
+        assert_eq!(op["pdf_rechecked"], true);
+        assert_eq!(op["entry_recheck"]["entry_number"], 987);
+    }
+    process.shutdown();
+    api.join().unwrap();
 }

@@ -23,6 +23,7 @@ pub fn now() -> Result<u64> {
 
 pub fn http_client() -> Result<Client> {
     Client::builder()
+        .retry(reqwest::retry::never())
         .timeout(Duration::from_secs(30))
         .connect_timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none())

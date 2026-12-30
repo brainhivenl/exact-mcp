@@ -418,6 +418,7 @@ name = "exact-mcp"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "chrono",
  "clap",
  "directories",
@@ -426,6 +427,7 @@ dependencies = [
  "quick-xml",
  "rcgen",
  "reqwest",
+ "ring",
  "rmcp",
  "rust_decimal",
  "rustls",

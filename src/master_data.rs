@@ -16,7 +16,7 @@ mod items;
 mod preflight;
 
 pub use preflight::{
-    PreflightPurchaseBooking, PurchaseBookingPreflight, preflight_purchase_booking,
+    PreflightPurchaseBooking, PurchaseBookingPreflight, PurchaseKind, preflight_purchase_booking,
 };
 
 pub use items::{

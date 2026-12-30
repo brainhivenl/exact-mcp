@@ -6,6 +6,8 @@ rust-version = "1.89"
 
 [dependencies]
 anyhow = "1"
+base64 = "0.22"
+ring = "0.17"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 clap = { version = "4", features = ["derive", "env"] }
 directories = "6"

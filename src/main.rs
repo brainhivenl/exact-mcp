@@ -12,6 +12,7 @@ mod oauth;
 mod payment;
 mod pdf;
 mod purchase_documents;
+mod purchase_invoice;
 mod store;
 
 #[cfg(test)]
@@ -49,7 +50,7 @@ enum Command {
         args: Vec<OsString>,
     },
     #[command(
-        about = "Serve financial MCP queries and explicitly confirmed browser bank classification over stdin/stdout."
+        about = "Serve financial queries, sales drafts, confirmed purchase bookings and bank classification over MCP stdio."
     )]
     Serve,
     #[command(about = "Authorize this app or inspect the locally stored session.")]

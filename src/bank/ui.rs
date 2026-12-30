@@ -1,4 +1,5 @@
 use super::*;
+use crate::store::{private_directory, write_new};
 use crate::{ledger, master_data, matching, oauth, store};
 use serde_json::{Value, json};
 use std::fs::{self, File, OpenOptions};
@@ -502,40 +503,6 @@ fn valid_time(plan: &Plan) -> Result<()> {
     Ok(())
 }
 
-fn private_directory(path: &Path) -> Result<()> {
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    match builder.create(path) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(e) => return Err(e.into()),
-    }
-    store::check_private(path)?;
-    ensure!(path.is_dir(), "Expected private directory");
-    Ok(())
-}
-fn write_new(path: &Path, value: &impl Serialize) -> Result<()> {
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options
-        .open(path)
-        .context("Artifact already exists or cannot be created; never reuse a consumed attempt")?;
-    serde_json::to_writer_pretty(&mut file, value)?;
-    file.write_all(b"\n")?;
-    file.sync_all()?;
-    #[cfg(unix)]
-    File::open(path.parent().context("Artifact parent missing")?)?.sync_all()?;
-    Ok(())
-}
 fn artifact_root(directory: &Path) -> Result<PathBuf> {
     store::check_private(directory)?;
     let root = directory.join("bank-ui");

@@ -146,7 +146,7 @@ fn confirmation_message(plan: &Plan) -> Result<String> {
     ))
 }
 
-fn validate_host(confirmation: &HostConfirmation) -> Result<()> {
+pub(crate) fn validate_host(confirmation: &HostConfirmation) -> Result<()> {
     ensure!(
         !confirmation.via.trim().is_empty()
             && confirmation.via.len() <= 100

@@ -40,6 +40,12 @@ pub struct ExactClient {
     refreshes: TaskTracker,
 }
 
+pub(crate) enum PurchaseResource {
+    Document,
+    Attachment,
+    Entry,
+}
+
 impl ExactClient {
     pub async fn new(
         directory: PathBuf,
@@ -376,6 +382,63 @@ impl ExactClient {
         let session = store.require_session().await?;
         self.check_scope(&session)?;
         store.save_invoice_pdf(division, attachment_id, bytes).await
+    }
+
+    pub(crate) async fn post_purchase(
+        &self,
+        division: u32,
+        resource: PurchaseResource,
+        body: &serde_json::Value,
+    ) -> Result<uuid::Uuid> {
+        use PurchaseResource::*;
+        ensure!(
+            self.pinned_administration == Some(division) && !self.refreshes.is_closed(),
+            "Purchase scope changed"
+        );
+        let (path, key) = match resource {
+            Document => ("documents/Documents", "ID"),
+            Attachment => ("documents/DocumentAttachments", "ID"),
+            Entry => ("purchaseentry/PurchaseEntries", "EntryID"),
+        };
+        let url = self.base_url.join(&format!("/api/v1/{division}/{path}"))?;
+        let token = self.access_token().await?;
+        self.session().await?;
+        let response = self
+            .http
+            .post(url)
+            .bearer_auth(token)
+            .header(reqwest::header::ACCEPT, "application/json")
+            .json(body)
+            .send()
+            .await
+            .map_err(|_| anyhow::anyhow!("Purchase POST response unavailable"))?;
+        ensure!(
+            matches!(response.status().as_u16(), 200 | 201),
+            "Purchase POST returned HTTP {}",
+            response.status()
+        );
+        let value: serde_json::Value = response
+            .json()
+            .await
+            .context("Cannot read created purchase identity")?;
+        let entity = value.get("d").unwrap_or(&value);
+        let entity = match entity.get("results") {
+            Some(rows) => {
+                ensure!(
+                    rows.as_array().is_some_and(|r| r.len() == 1),
+                    "Ambiguous purchase response"
+                );
+                &rows[0]
+            }
+            None => entity,
+        };
+        let id: uuid::Uuid =
+            serde_json::from_value(entity[key].clone()).context("Missing purchase identity")?;
+        ensure!(
+            !id.is_nil() && entity.get("Division").is_none_or(|v| v == division),
+            "Wrong purchase response scope"
+        );
+        Ok(id)
     }
 
     pub(crate) async fn write_sales_invoice(

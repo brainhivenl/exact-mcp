@@ -89,7 +89,7 @@ pub struct InvoiceSearchResult {
     source_entry_count: usize,
     matched_entry_count: usize,
     offset: u32,
-    invoices: Vec<InvoiceEntry>,
+    pub(crate) invoices: Vec<InvoiceEntry>,
     has_more: bool,
     next_offset: Option<u32>,
     interpretation: &'static str,
@@ -134,6 +134,8 @@ pub(crate) struct InvoiceEntry {
     rate: Option<serde_json::Number>,
     entry_date: Option<ExactDate>,
     due_date: Option<ExactDate>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    payment_condition: Option<String>,
     pub(crate) invoice_number: Option<i64>,
     your_ref: Option<String>,
     description: Option<String>,
@@ -159,6 +161,10 @@ struct InvoiceLine {
     entry_id: Uuid,
     division: u32,
     line_number: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cost_center: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cost_unit: Option<String>,
     description: Option<String>,
     #[serde(rename(deserialize = "GLAccount"))]
     gl_account_id: Option<Uuid>,
@@ -247,9 +253,17 @@ pub(crate) async fn resolve_entry(
     if let Some(id) = requested_id {
         filter.push_str(&format!(" and EntryID eq guid'{id}'"));
     }
+    let terms = if matches!(args.side, Side::Payable) {
+        ",PaymentCondition"
+    } else {
+        ""
+    };
     header_url
         .query_pairs_mut()
-        .append_pair("$select", &format!("{HEADER_FIELDS},{party},{party}Name"))
+        .append_pair(
+            "$select",
+            &format!("{HEADER_FIELDS},{party},{party}Name{terms}"),
+        )
         .append_pair("$filter", &filter);
     let mut entries: Vec<InvoiceEntry> = client.get_collection(header_url).await.context(
         "Cannot read invoice accounting entries; check Exact's Financial accounting permission",
@@ -446,10 +460,14 @@ pub(crate) async fn get_details(
     };
     let default_currency = default_currency(client, administration).await?;
 
+    let fields = match args.side {
+        Side::Payable => format!("{LINE_FIELDS},CostCenter,CostUnit"),
+        Side::Receivable => LINE_FIELDS.to_owned(),
+    };
     let mut lines_url = root.join(lines_resource)?;
     lines_url
         .query_pairs_mut()
-        .append_pair("$select", LINE_FIELDS)
+        .append_pair("$select", &fields)
         .append_pair("$filter", &format!("EntryID eq guid'{}'", entry.entry_id))
         .append_pair("$orderby", "LineNumber,ID");
     let mut lines: Vec<InvoiceLine> = client.get_collection(lines_url).await.context(

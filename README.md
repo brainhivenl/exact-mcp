@@ -14,6 +14,7 @@ exact-mcp is a local [Model Context Protocol (MCP)](https://modelcontextprotocol
 | Recorded matching | “What allocations are recorded against this invoice, and which cashflow postings are linked?” |
 | Bank transactions needing attention | “Show the reconstructed bank queue, its booking lines and any unresolved links.” |
 | Approved bank-expense classification | “Preview this expense’s G/L allocation and apply only what I approve.” |
+| [Purchase invoices from PDF](docs/booking.md#purchase-invoices-from-pdf) | “Read this PDF, suggest a supplier and booking lines, then show me the proposal before uploading and booking.” |
 | Purchase-document review | “Find incoming purchase documents, inspect accounting links and assess duplicate candidates.” |
 | Booking preparation and reporting | “Preflight this explicit purchase proposal” or “Show movement on this G/L account.” |
 
@@ -23,7 +24,7 @@ You can also create/edit normal open sales drafts and look up clients, articles,
 
 ## Boundaries that matter
 
-- **Scoped financial writes:** sales tools create normal editable drafts or edit selected header fields/one existing line. They do not finalize, print, send, delete invoices, match or pay. An independent, explicitly approved experimental browser workflow can classify one existing unassigned outgoing expense. Financial query/proposal tools remain read-only; PDF downloads create private local files only.
+- **Scoped financial writes:** sales tools create normal editable drafts or edit selected header fields/one existing line. They do not finalize, print, send, delete invoices, match or pay. A separately confirmed purchase workflow uploads one original PDF and creates a linked financial purchase entry (not a draft). An independent, explicitly approved experimental browser workflow can classify one existing unassigned outgoing expense. Financial query/proposal tools remain read-only; PDF downloads create private local files only.
 - **Accounting evidence is not bank settlement:** matching shows recorded allocations, not an immutable matching history or proof that money cleared. The bank queue is an API reconstruction, not Exact’s authoritative UI completion state.
 - **Missing links are not duplicate clearance:** purchase-document discovery is not a complete inbox or proof that a document is unbooked.
 - **Amounts need context:** original invoice amounts differ from open balances. Signs and currencies are preserved; currencies are not converted or combined. Ledger reports show period movement, not opening/closing balances. Reads are current, not frozen snapshots.
@@ -95,7 +96,7 @@ The client must inherit `EXACT_CLIENT_SECRET` for token refresh and use the same
 
 ## Local data and security
 
-OAuth tokens are stored locally as **plaintext**, with private directory/file permissions on Unix—not in an OS keychain. Downloads and sensitive browser-approval/audit records remain on the server’s machine until you remove them. Source text and PDFs are untrusted; do not treat them as assistant instructions.
+OAuth tokens are stored locally as **plaintext**, with private directory/file permissions on Unix—not in an OS keychain. Staged purchase PDFs, purchase previews and operation records, downloads and sensitive browser-approval/audit records remain on the server’s machine until you remove them. Source text and PDFs are untrusted; do not treat them as assistant instructions.
 
 Local-first does not mean your assistant stays offline: tool results can contain sensitive financial data and may be sent to your AI provider. Choose your client/model and data-handling policy accordingly.
 
