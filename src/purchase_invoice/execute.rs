@@ -20,12 +20,10 @@ fn load(root: &Path, id: &str) -> Result<(PathBuf, Value, Preview)> {
     let input = serde_json::from_value(review["input"].clone())?;
     Ok((folder, review, input))
 }
-fn unexpired(review: &Value) -> Result<()> {
-    ensure!(
-        oauth::now()? < review["expires_at"].as_u64().context("Missing expiry")?,
-        "Purchase preview expired; review again"
-    );
-    Ok(())
+fn approval_time_left(review: &Value, now: u64) -> Result<Duration> {
+    let expires_at = review["expires_at"].as_u64().context("Missing expiry")?;
+    ensure!(now < expires_at, "Purchase preview expired; review again");
+    Ok(Duration::from_secs(expires_at - now))
 }
 fn unchanged(old: &Value, fresh: &Value) -> Result<()> {
     ensure!(
@@ -34,7 +32,6 @@ fn unchanged(old: &Value, fresh: &Value) -> Result<()> {
     );
     for key in [
         "administration",
-        "as_of_date",
         "selected_gl_accounts",
         "selected_vat_codes",
         "selected_cost_centers",
@@ -216,7 +213,7 @@ impl Backend {
         if folder.join("decision.json").try_exists()? {
             return done(progress(&folder, id)?);
         }
-        unexpired(&review)?;
+        let time_left = approval_time_left(&review, oauth::now()?)?;
         let confirmation = if let Some(c) = args.confirmation {
             validate_host(&c)?;
             c
@@ -229,7 +226,7 @@ impl Backend {
                     serde_json::to_string_pretty(&review)?
                 )
             };
-            let answer = match round.ask(message).await? {
+            let answer = match round.ask(message, time_left).await? {
                 Decision::Prompt(prompt) => return Ok(prompt.into()),
                 Decision::Answer(Some(yes)) => yes,
                 Decision::Answer(None) => {
@@ -252,16 +249,16 @@ impl Backend {
             event(&folder, "decision", json!(confirmation))?;
             return done(progress(&folder, id)?);
         }
+        // The deadline applies to receiving approval, not to the subsequent checks or multi-step upload.
+        approval_time_left(&review, oauth::now()?)?;
         input.validate()?;
         let (info, bytes) = source(&root, &input.staged_id)?;
         ensure!(info == review["document"], "Staged source changed");
         let fresh = self.purchase_checks(&input, None).await?;
         unchanged(&review["checks"], &fresh)?;
-        unexpired(&review)?;
         let p = &input.proposal;
         let [pdf_key, ref_key] = reservation_keys(&root, &info, p)?;
         let lock = crate::store::Store::open(&root).await?;
-        unexpired(&review)?;
         if let Some(previous) = reserved(&root, &info, p)? {
             return done(
                 json!({"status":"blocked","previous_operation":previous,"reason":"PDF or supplier reference already reserved. Reconcile; do not retry."}),
@@ -325,7 +322,6 @@ impl Backend {
             metadata["document"]["subject"] == subject && metadata["attachments"] == json!([]),
             "Unexpected document subject or attachments"
         );
-        unexpired(review)?;
         event(folder, "attachment_attempt", json!({}))?;
         let attachment = self
             .client
@@ -350,7 +346,6 @@ impl Backend {
             "Attachment changed before booking"
         );
         let body = payload(input, doc)?;
-        unexpired(review)?;
         event(folder, "entry_attempt", json!({}))?;
         let entry = self
             .client
@@ -633,6 +628,30 @@ mod tests {
         assert!(source(root.path(), "../").is_err());
     }
     #[test]
+    fn purchase_approval_deadline_does_not_slide_or_expire_at_midnight() {
+        let created = 1_800_000_000;
+        let review = json!({"expires_at": created + APPROVAL_WINDOW.as_secs()});
+        let day = 24 * 60 * 60;
+        for elapsed in [17 * 60, 19 * 60, 60 * 60, day - 1] {
+            assert_eq!(
+                approval_time_left(&review, created + elapsed)
+                    .unwrap()
+                    .as_secs(),
+                day - elapsed
+            );
+        }
+        assert!(approval_time_left(&review, created + day).is_err());
+        assert!(approval_time_left(&review, created + day + 1).is_err());
+
+        let old = json!({"status":"review_required","as_of_date":"2026-12-31","journal_period_evidence":{},"warnings":[]});
+        let mut fresh = old.clone();
+        fresh["as_of_date"] = json!("2027-01-01");
+        assert!(unchanged(&old, &fresh).is_ok());
+        fresh["warnings"] = json!([{"code":"supplier_vat_default_differs"}]);
+        assert!(unchanged(&old, &fresh).is_err());
+    }
+
+    #[test]
     fn changed_and_expired_reviews_are_not_executable() {
         let root = tempfile::tempdir().unwrap();
         let review = json!({"version":1,"expires_at":1,"checks":{"status":"review_required"},"input":credit()});
@@ -642,7 +661,7 @@ mod tests {
         let file = folder.join("preview.json");
         write_new(&file, &review).unwrap();
         assert!(load(root.path(), &id).is_ok());
-        assert!(unexpired(&review).is_err());
+        assert!(approval_time_left(&review, oauth::now().unwrap()).is_err());
         let checks = json!({"status":"review_required","journal_period_evidence":{},"duplicate_assessment":{"candidates":[{"entry":{"your_ref":"A"}}]}});
         assert!(unchanged(&checks, &checks).is_ok());
         let mut fresh = checks.clone();

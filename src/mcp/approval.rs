@@ -4,7 +4,7 @@ use super::*;
 use rmcp::model::{ElicitRequest, InputRequest, InputRequiredResult};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use tokio::time::Instant;
 
 #[derive(Clone, Default)]
 pub(super) struct Pending(Arc<Mutex<HashMap<String, (Instant, String)>>>);
@@ -25,7 +25,7 @@ impl Round<'_> {
     pub(crate) fn is_retry(&self) -> bool {
         self.state.0.is_some() || self.responses.0.is_some()
     }
-    pub(crate) async fn ask(self, message: String) -> Result<Decision> {
+    pub(crate) async fn ask(self, message: String, timeout: Duration) -> Result<Decision> {
         if self.server.require_approval {
             ensure!(
                 message.encode_utf16().count() <= 7000,
@@ -41,6 +41,7 @@ impl Round<'_> {
             return Ok(Decision::Answer(
                 McpAsk {
                     context: self.context,
+                    timeout,
                 }
                 .ask(&message)
                 .await?,
@@ -57,7 +58,7 @@ impl Round<'_> {
         }
         self.server
             .pending
-            .exchange(message, self.state, self.responses)
+            .exchange(message, self.state, self.responses, timeout)
     }
 }
 
@@ -67,6 +68,7 @@ impl Pending {
         message: String,
         RequestState(state): RequestState,
         InputResponses(responses): InputResponses,
+        timeout: Duration,
     ) -> Result<Decision> {
         let mut pending = self
             .0
@@ -89,7 +91,7 @@ impl Pending {
         ensure!(pending.len() < 32, "Too many pending approvals");
         let key = crate::oauth::random_state()?;
         let form = InputRequest::Elicitation(ElicitRequest::new(confirmation_form(&message)?));
-        pending.insert(key.clone(), (now + Duration::from_secs(180), message));
+        pending.insert(key.clone(), (now + timeout, message));
         Ok(Decision::Prompt(InputRequiredResult::new(
             Some([("approval".to_owned(), form)].into()),
             Some(key),
@@ -101,9 +103,14 @@ impl Pending {
 mod tests {
     use super::*;
 
-    fn challenge(pending: &Pending) -> String {
+    fn challenge(pending: &Pending, timeout: Duration) -> String {
         let Decision::Prompt(prompt) = pending
-            .exchange("Book A".into(), RequestState(None), InputResponses(None))
+            .exchange(
+                "Book A".into(),
+                RequestState(None),
+                InputResponses(None),
+                timeout,
+            )
             .unwrap()
         else {
             panic!("expected a challenge")
@@ -115,17 +122,35 @@ mod tests {
             action.to_owned(),
             RequestState(Some(token.to_owned())),
             InputResponses(Some([("approval".to_owned(), reply)].into())),
+            DEFAULT_APPROVAL_TIMEOUT,
         )
     }
+    #[tokio::test(start_paused = true)]
+    async fn delayed_purchase_reply_uses_the_remaining_preview_window() {
+        let pending = Pending::default();
+        let yes = json!({"action":"accept","content":{"confirmed":true}});
+        let short = challenge(&pending, DEFAULT_APPROVAL_TIMEOUT);
+        let purchase = challenge(&pending, Duration::from_secs(60 * 60));
+        let expiring = challenge(&pending, Duration::from_secs(19 * 60));
+        tokio::time::advance(Duration::from_secs(19 * 60)).await;
+        assert!(respond(&pending, &short, "Book A", yes.clone()).is_err());
+        assert!(respond(&pending, &expiring, "Book A", yes.clone()).is_err());
+        assert!(matches!(
+            respond(&pending, &purchase, "Book A", yes.clone()),
+            Ok(Decision::Answer(Some(true)))
+        ));
+        assert!(respond(&pending, &purchase, "Book A", yes).is_err());
+    }
+
     #[test]
     fn only_a_single_explicit_true_can_approve_the_unchanged_review() {
         let pending = Pending::default();
         let yes = json!({"action":"accept","content":{"confirmed":true}});
-        let token = challenge(&pending);
+        let token = challenge(&pending, DEFAULT_APPROVAL_TIMEOUT);
         assert!(respond(&Pending::default(), &token, "Book A", yes.clone()).is_err());
         assert!(respond(&pending, &token, "Book B", yes.clone()).is_err());
         assert!(respond(&pending, &token, "Book A", yes.clone()).is_err());
-        let expired = challenge(&pending);
+        let expired = challenge(&pending, DEFAULT_APPROVAL_TIMEOUT);
         pending.0.lock().unwrap().get_mut(&expired).unwrap().0 = Instant::now();
         assert!(respond(&pending, &expired, "Book A", yes.clone()).is_err());
         for (reply, expected) in [
@@ -141,7 +166,7 @@ mod tests {
             (json!({"action":"accept","content":{}}), false),
             (yes.clone(), true),
         ] {
-            let token = challenge(&pending);
+            let token = challenge(&pending, DEFAULT_APPROVAL_TIMEOUT);
             assert!(
                 matches!(respond(&pending,&token,"Book A",reply),Ok(Decision::Answer(Some(answer))) if answer==expected)
             );

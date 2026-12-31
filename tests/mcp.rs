@@ -2859,8 +2859,18 @@ fn purchase_flow(failure: Option<PurchaseFailure>, strict: bool) {
                 .is_some_and(|items| !items.is_empty())
         );
     }
+    let now = || {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    };
+    let before = now();
     let preview = call(&mut process, "preview_purchase_invoice", input.clone());
     assert_eq!(preview["status"], "requires_confirmation", "{preview}");
+    let expires_at = preview["expires_at"].as_u64().unwrap();
+    let day = 24 * 60 * 60;
+    assert!((before + day..=now() + day).contains(&expires_at));
     let mut args = json!({"preview_id":preview["preview_id"]});
     let result = if strict {
         assert!(

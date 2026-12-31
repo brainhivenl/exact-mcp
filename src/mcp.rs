@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::time::Duration;
 pub(crate) mod approval;
 use approval::{Decision, Pending, Round};
 use rmcp::handler::server::tool::{InputResponses, RequestState};
@@ -23,6 +24,8 @@ use crate::invoice::{GetInvoiceDetails, SearchInvoices};
 use crate::ledger::{GetLedgerReport, SearchGlAccounts};
 use crate::payment::GetPaymentDetails;
 use crate::pdf::DownloadInvoicePdf;
+
+const DEFAULT_APPROVAL_TIMEOUT: Duration = Duration::from_secs(180);
 
 #[derive(Clone)]
 struct FinanceServer {
@@ -54,7 +57,7 @@ impl FinanceServer {
                 "Invalid draft preview"
             );
             let message = sales_question(action, &preview)?;
-            match round.ask(message).await? {
+            match round.ask(message, DEFAULT_APPROVAL_TIMEOUT).await? {
                 Decision::Prompt(prompt) => return Ok(prompt.into()),
                 Decision::Answer(None) => {
                     anyhow::bail!("Native MCP approval unavailable; no sales draft written")
@@ -146,7 +149,7 @@ impl FinanceServer {
     }
 
     #[tool(
-        description = "Review a staged PDF and host-extracted structured proposal for one EUR direct-G/L purchase invoice or credit. Map every source line to one-based booking lines, include descriptions, exact cent amounts, VAT code and fractional rate. Resolve supplier and inspect history first. No upload. Show original file, administration, supplier, lines, totals, terms, coding, evidence and all warnings/unknowns. Show any current VAT fallback and compare date/amount candidates with different supplier references before approval. Only a returned preview_id may be confirmed. Changes require a new preview.",
+        description = "Review a staged PDF and host-extracted structured proposal for one EUR direct-G/L purchase invoice or credit. Map every source line to one-based booking lines, include descriptions, exact cent amounts, VAT code and fractional rate. Resolve supplier and inspect history first. No upload. Show original file, administration, supplier, lines, totals, terms, coding, evidence and all warnings/unknowns. Show any current VAT fallback and compare date/amount candidates with different supplier references before approval. Only the returned preview_id may be confirmed. Keep it until expires_at (24 hours); do not refresh an unchanged, unexpired preview. Changes require a new preview.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -162,7 +165,7 @@ impl FinanceServer {
     }
 
     #[tool(
-        description = "FINANCIAL WRITE. Upload reviewed PDF and create one linked Exact purchase entry, not a draft. Only after explicit user approval of that exact preview. Omit confirmation for native elicitation. Approval-required servers reject caller confirmation. Only if requires_confirmation is returned may a host forward a real user decision. Never self-approve. Decline consumes preview. Never retry uncertain or partial outcomes, use get_purchase_invoice_operation. No payment or matching.",
+        description = "FINANCIAL WRITE. Upload reviewed PDF and create one linked Exact purchase entry, not a draft. Only after explicit user approval of that exact preview before expires_at. The server rechecks booking evidence after approval. Omit confirmation for native elicitation. Approval-required servers reject caller confirmation. Only if requires_confirmation is returned may a host forward a real user decision. Never self-approve. Decline consumes preview. Never retry uncertain or partial outcomes, use get_purchase_invoice_operation. No payment or matching.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -238,7 +241,13 @@ impl FinanceServer {
     ) -> CallToolResult {
         tool_result(
             self.backend
-                .execute_bank_ui_classification(args, &McpAsk { context: &context })
+                .execute_bank_ui_classification(
+                    args,
+                    &McpAsk {
+                        context: &context,
+                        timeout: DEFAULT_APPROVAL_TIMEOUT,
+                    },
+                )
                 .await,
         )
     }
@@ -917,6 +926,7 @@ fn write_response(result: Result<CallToolResponse>) -> CallToolResponse {
 }
 
 struct McpAsk<'a> {
+    timeout: Duration,
     context: &'a RequestContext<RoleServer>,
 }
 
@@ -933,10 +943,7 @@ impl crate::bank::ui::conversation::Ask for McpAsk<'_> {
             return Ok(None);
         }
         let response = peer
-            .create_elicitation_with_timeout(
-                confirmation_form(message)?,
-                Some(std::time::Duration::from_secs(180)),
-            )
+            .create_elicitation_with_timeout(confirmation_form(message)?, Some(self.timeout))
             .await
             .context(
                 "User confirmation was not obtained; no automatic approval or terminal fallback",

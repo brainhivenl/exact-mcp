@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -22,6 +23,8 @@ use crate::{oauth, pdf};
 mod execute;
 mod lookup;
 pub(crate) use lookup::{FindSuppliers, History};
+
+const APPROVAL_WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -327,7 +330,7 @@ impl Backend {
             "document": info,
             "input": args,
             "checks": evidence,
-            "expires_at": oauth::now()? + 900,
+            "expires_at": oauth::now()? + APPROVAL_WINDOW.as_secs(),
             "nonce": oauth::random_state()?,
             "effect": "Upload this original PDF and create one financial purchase entry in Exact. Not a draft or payment. Verify the PDF, supplier, coding, terms, totals and all warnings before approval. Exact may apply defaults to omitted terms."
         });
