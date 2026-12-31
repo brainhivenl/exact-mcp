@@ -335,28 +335,37 @@ fn check_dimension(
     }
 }
 
-fn rate_may_apply(rate: &VatPercentage, date: NaiveDate) -> bool {
-    rate.start_date.as_ref().is_none_or(|d| d.0 <= date)
-        && rate.end_date.as_ref().is_none_or(|d| d.0 >= date)
+fn applicable_vat_rates(vat: &VatCode, date: NaiveDate) -> Vec<&VatPercentage> {
+    vat.percentages
+        .iter()
+        .filter(|rate| {
+            rate.start_date.as_ref().is_none_or(|d| d.0 <= date)
+                && rate.end_date.as_ref().is_none_or(|d| d.0 >= date)
+        })
+        .collect()
 }
 
-fn standard_exclusive_vat(vat: &VatCode) -> bool {
+fn standard_exclusive_vat(vat: &VatCode, rates: &[&VatPercentage]) -> bool {
     vat.calculation_type.as_deref() == Some("E")
-        && vat.calculation_basis == Some(0)
         && vat.charged == Some(false)
+        && match vat.calculation_basis {
+            Some(0) => true,
+            // Basis 1 includes other taxes. Require positive evidence of a single normal rate, no extra duty.
+            Some(1) => matches!(rates, [r] if r.type_code == Some(0) && r.percentage.is_some()),
+            _ => false,
+        }
 }
 
-fn current_vat_fallback(vat: &VatCode, date: NaiveDate) -> Result<Option<Money>> {
-    if !standard_exclusive_vat(vat) {
+fn current_vat_fallback(vat: &VatCode, rates: &[&VatPercentage]) -> Result<Option<Money>> {
+    if !standard_exclusive_vat(vat, rates) {
         return Ok(None);
     }
     let Some(current) = vat.percentage.as_ref().map(vat_rate).transpose()? else {
         return Ok(None);
     };
-    let mut applicable = vat.percentages.iter().filter(|r| rate_may_apply(r, date));
-    match (applicable.next(), applicable.next()) {
-        (None, _) => Ok(Some(current)),
-        (Some(rate), None) if rate.type_code == Some(0) && rate.start_date.is_none() => {
+    match rates {
+        [] => Ok(Some(current)),
+        [rate] if rate.type_code == Some(0) && rate.start_date.is_none() => {
             let undated = rate.percentage.as_ref().map(vat_rate).transpose()?;
             Ok((undated == Some(current)).then_some(current))
         }
@@ -396,10 +405,8 @@ fn vat_evidence(
         special_rate_ids: Vec::new(),
         declared_rate_unrounded_supplier_vat: None,
     };
-    for rate in &vat.percentages {
-        if !rate_may_apply(rate, date) {
-            continue;
-        }
+    let rates = applicable_vat_rates(vat, date);
+    for rate in &rates {
         if rate.type_code != Some(0) {
             evidence.special_rate_ids.push(rate.id);
             continue;
@@ -437,7 +444,7 @@ fn vat_evidence(
                 (Some(_),Some(_))=>findings.block("dated_vat_percentage_mismatch",Some(line),"Explicit percentage differs from the unique fully dated normal rate for this invoice date."),
                 _=>findings.unknown("vat_percentage_unknown",Some(line),"Proposed or dated source percentage is missing; current active percentage is not substituted."),
             }
-        } else if let Some(current) = current_vat_fallback(vat, date)? {
+        } else if let Some(current) = current_vat_fallback(vat, &rates)? {
             match parsed.percentage {
                 Some(proposed) if proposed == current => findings.warn(
                     "current_vat_rate_fallback",
@@ -455,11 +462,15 @@ fn vat_evidence(
         } else {
             findings.unknown("vat_rate_dates_or_selection_unknown",Some(line),"Missing rate bounds, overlapping normal rates or special/unknown rate types require review. Null dates are not invented and extra duties are not combined.");
         }
-        if matches!(vat.calculation_type.as_deref(), Some("E" | "I"))
+        let simple_inclusive = vat.calculation_type.as_deref() == Some("I")
             && vat.charged == Some(false)
-            && vat.calculation_basis == Some(0)
+            && vat.calculation_basis == Some(0);
+        if (standard_exclusive_vat(vat, &rates) || simple_inclusive)
             && evidence.special_rate_ids.is_empty()
         {
+            if vat.calculation_basis == Some(1) {
+                findings.warn("vat_basis_one_single_normal_rate", Some(line), "Exact reports calculation basis 1 with one applicable normal rate and no extra duty. Confirm the invoice has no other tax in the VAT base.");
+            }
             if let Some(percentage) = parsed.percentage {
                 let expected = parsed.net.exact_product(percentage)?;
                 evidence.declared_rate_unrounded_supplier_vat = Some(expected);
@@ -973,31 +984,41 @@ impl PurchaseBookingPreflight {
             if vat.calculation_type.as_deref() == Some("N") && vat.charged != Some(true) {
                 continue;
             }
-            let date = self.proposal.invoice_date;
-            let rates: Vec<_> = vat
-                .percentages
-                .iter()
-                .filter(|r| rate_may_apply(r, date))
-                .collect();
+            let rates = applicable_vat_rates(vat, self.proposal.invoice_date);
+            let number = i + 1;
+            if !standard_exclusive_vat(vat, &rates) {
+                errors.push(format!(
+                    "Line {number}: unsupported VAT calculation. Require no-VAT code N or exclusive VAT without reverse charge. Basis 1 requires exactly one applicable normal rate and no extra duty; otherwise only basis 0 is supported."
+                ));
+                continue;
+            }
             let rate = match rates.as_slice() {
                 [r] if r.type_code == Some(0) && r.start_date.is_some() => {
                     r.percentage.as_ref().map(vat_rate).transpose()?
                 }
-                _ => current_vat_fallback(vat, date)?,
+                _ => current_vat_fallback(vat, &rates)?,
             };
-            let matches = if let (Some(rate), Some(raw)) = (rate, &line.vat_percentage) {
-                let expected = Decimal::from_str_exact(raw)?;
-                let net = Decimal::from_str_exact(&line.net_amount_transaction_currency)?;
-                let tax = Decimal::from_str_exact(&line.supplier_vat_amount_transaction_currency)?;
-                rate == serde_json::from_str::<Money>(raw)?
-                    && net.checked_mul(expected).is_some_and(|v| {
-                        v.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero) == tax
-                    })
-            } else {
-                false
+            let Some(rate) = rate else {
+                errors.push(format!("Line {number}: no unique applicable normal VAT rate or eligible current fallback."));
+                continue;
             };
-            if !matches || !standard_exclusive_vat(vat) {
-                errors.push(format!("Line {}: require normal exclusive VAT with an explicit rate matching Exact's applicable dated rate or eligible current fallback, and cent-rounded tax; or explicit no-VAT code N. No reverse charge or special VAT.",i+1));
+            let Some(raw) = &line.vat_percentage else {
+                errors.push(format!("Line {number}: missing explicit VAT percentage."));
+                continue;
+            };
+            if rate != serde_json::from_str::<Money>(raw)? {
+                errors.push(format!(
+                    "Line {number}: explicit VAT percentage differs from Exact's applicable rate."
+                ));
+                continue;
+            }
+            let expected = Decimal::from_str_exact(raw)?;
+            let net = Decimal::from_str_exact(&line.net_amount_transaction_currency)?;
+            let tax = Decimal::from_str_exact(&line.supplier_vat_amount_transaction_currency)?;
+            if !net.checked_mul(expected).is_some_and(|v| {
+                v.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero) == tax
+            }) {
+                errors.push(format!("Line {number}: supplier VAT does not equal net times the explicit VAT rate rounded to cents."));
             }
         }
         Ok(errors)

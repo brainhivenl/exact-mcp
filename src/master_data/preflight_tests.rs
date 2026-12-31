@@ -371,6 +371,43 @@ async fn purchase_vat_falls_back_to_matching_current_rate_only_without_dated_evi
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn purchase_basis_one_requires_a_single_normal_rate_without_extra_duty() {
+    for (types, allowed) in [
+        (vec![Some(0)], true),
+        (vec![], false),
+        (vec![Some(0), Some(1)], false),
+        (vec![Some(0), Some(0)], false),
+        (vec![Some(1)], false),
+        (vec![None], false),
+    ] {
+        let mut bodies = sources();
+        bodies[8]["d"][0]["CalculationBasis"] = json!(1);
+        let normal = bodies[9]["d"][0].clone();
+        bodies[9] = envelope(
+            types
+                .iter()
+                .enumerate()
+                .map(|(i, kind)| {
+                    let mut row = normal.clone();
+                    row["ID"] = json!(id(400 + i as u128));
+                    row["Type"] = json!(kind);
+                    row
+                })
+                .collect(),
+        );
+        let (result, blockers) = run_with_write_checks(bodies, args_value()).await;
+        assert_eq!(blockers.is_empty(), allowed, "{types:?}: {blockers:?}");
+        assert_eq!(
+            has(&result, "warnings", "vat_basis_one_single_normal_rate"),
+            allowed
+        );
+        if !allowed {
+            assert!(blockers[0].contains("unsupported VAT calculation"));
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn preflight_totals_credit_signs_discount_lines_and_accounting_header_signs_are_not_conflated()
  {
     let mut args = args_value();
@@ -630,9 +667,12 @@ async fn purchase_date_amount_match_requires_distinct_references_and_complete_re
                 json!({"ID":id(800),"Division":42,"Subject":subject,"Type":20,"Account":id(100)}),
             ]);
         }
-        bodies[8]["d"][0]["Code"] = json!("04");
+        bodies[8]["d"][0]["Code"] = json!("04 ");
+        bodies[8]["d"][0]["CalculationBasis"] = json!(1);
         bodies[8]["d"][0]["Percentage"] = json!(0.09);
-        bodies[9]["d"][0]["EndDate"] = json!("2024-12-31");
+        bodies[9]["d"][0]["StartDate"] = Value::Null;
+        bodies[9]["d"][0]["EndDate"] = Value::Null;
+        bodies[9]["d"][0]["Percentage"] = json!(0.09);
         let mut args = args_value();
         args["supplier_invoice_reference"] = json!("E555062468.001");
         args["gross_amount_transaction_currency"] = json!("30.42");
@@ -640,6 +680,16 @@ async fn purchase_date_amount_match_requires_distinct_references_and_complete_re
         let (result, blockers) = run_with_write_checks(bodies, args).await;
         assert!(blockers.is_empty(), "{blockers:?}");
         assert!(has(&result, "warnings", "current_vat_rate_fallback"));
+        assert!(has(&result, "warnings", "vat_basis_one_single_normal_rate"));
+        assert!(!has(
+            &result,
+            "unknowns",
+            "special_or_unknown_vat_treatment"
+        ));
+        assert_eq!(
+            result["line_evidence"][0]["declared_rate_unrounded_supplier_vat"],
+            "2.5119"
+        );
         assert_eq!(
             has(
                 &result,
