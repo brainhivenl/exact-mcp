@@ -47,15 +47,18 @@ fn sources() -> Vec<Value> {
     ]
 }
 async fn run(bodies: Vec<Value>, args: Value) -> Value {
+    run_with_write_checks(bodies, args).await.0
+}
+
+async fn run_with_write_checks(bodies: Vec<Value>, args: Value) -> (Value, Vec<String>) {
     let server = Server::new(bodies.into_iter().map(Response::json).collect());
     let (directory, backend) = financial_backend(&server.base).await;
-    let result = serde_json::to_value(
-        backend
-            .preflight_purchase_booking(serde_json::from_value(args).unwrap())
-            .await
-            .unwrap(),
-    )
-    .unwrap();
+    let preflight = backend
+        .preflight_purchase_booking(serde_json::from_value(args).unwrap())
+        .await
+        .unwrap();
+    let write_blockers = preflight.purchase_write_blockers().unwrap();
+    let result = serde_json::to_value(preflight).unwrap();
     assert_eq!(result["authorizes_booking"], false);
     assert!(!directory.path().join("downloads").exists());
     for request in server.finish() {
@@ -70,7 +73,7 @@ async fn run(bodies: Vec<Value>, args: Value) -> Value {
             assert!(!request.target.contains(forbidden));
         }
     }
-    result
+    (result, write_blockers)
 }
 fn has(result: &Value, group: &str, code: &str) -> bool {
     result[group]
@@ -280,6 +283,90 @@ async fn preflight_known_blocked_missing_unknown_and_unfamiliar_source_constrain
         if group == "blockers" {
             assert_eq!(result["status"], "blocked");
         }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn purchase_vat_falls_back_to_matching_current_rate_only_without_dated_evidence() {
+    for (case, field, value, bookable, fallback) in [
+        ("empty history", "", Value::Null, true, true),
+        ("undated normal", "StartDate", Value::Null, true, true),
+        ("special history", "Type", json!(1), false, false),
+        (
+            "expired history",
+            "EndDate",
+            json!("2024-12-31"),
+            false,
+            false,
+        ),
+        ("dated mismatch", "Percentage", json!(0.21), false, false),
+        ("dated beats current", "current", json!(0.21), true, false),
+        ("overlapping rates", "overlap", Value::Null, false, false),
+        (
+            "undated conflict",
+            "undated conflict",
+            Value::Null,
+            false,
+            false,
+        ),
+        (
+            "current mismatch",
+            "current only",
+            json!(0.21),
+            false,
+            false,
+        ),
+        ("current missing", "current only", Value::Null, false, false),
+        ("reverse charge", "charged", json!(true), false, false),
+        ("wrong cents", "tax", json!("2.52"), false, true),
+    ] {
+        let mut bodies = sources();
+        bodies[8]["d"][0]["Percentage"] = json!(0.09);
+        bodies[9]["d"][0]["Percentage"] = json!(0.09);
+        let mut args = args_value();
+        args["gross_amount_transaction_currency"] = json!("30.42");
+        args["lines"][0]["net_amount_transaction_currency"] = json!("27.91");
+        args["lines"][0]["supplier_vat_amount_transaction_currency"] = json!("2.51");
+        args["lines"][0]["vat_percentage"] = json!("0.09");
+        match field {
+            "" => bodies[9] = envelope(vec![]),
+            "current" => bodies[8]["d"][0]["Percentage"] = value,
+            "current only" => {
+                bodies[8]["d"][0]["Percentage"] = value;
+                bodies[9] = envelope(vec![]);
+            }
+            "overlap" => {
+                let mut row = bodies[9]["d"][0].clone();
+                row["ID"] = json!(id(401));
+                bodies[9]["d"].as_array_mut().unwrap().push(row);
+            }
+            "undated conflict" => {
+                bodies[9]["d"][0]["StartDate"] = Value::Null;
+                bodies[9]["d"][0]["Percentage"] = json!(0.21);
+            }
+            "charged" => {
+                bodies[8]["d"][0]["Charged"] = value;
+                bodies[9] = envelope(vec![]);
+            }
+            "tax" => {
+                bodies[9] = envelope(vec![]);
+                args["lines"][0]["supplier_vat_amount_transaction_currency"] = value;
+                args["gross_amount_transaction_currency"] = json!("30.43");
+            }
+            _ => bodies[9]["d"][0][field] = value,
+        }
+        let (result, write_blockers) = run_with_write_checks(bodies, args).await;
+        assert_eq!(
+            result["status"] == "review_required" && write_blockers.is_empty(),
+            bookable,
+            "{case}: {} {write_blockers:?}",
+            result["blockers"],
+        );
+        assert_eq!(
+            has(&result, "warnings", "current_vat_rate_fallback"),
+            fallback,
+            "{case}"
+        );
     }
 }
 

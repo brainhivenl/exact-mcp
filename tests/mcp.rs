@@ -2209,7 +2209,7 @@ fn purchase_fixtures() -> Vec<(&'static str, Value)> {
         ),
         (
             "/vat/VATCodes?",
-            json!({"d":[{"ID":vat,"Division":42,"Code":"V1","Type":"E","IsBlocked":false,"VATTransactionType":"P","Charged":false,"CalculationBasis":0}]}),
+            json!({"d":[{"ID":vat,"Division":42,"Code":"V1","Type":"E","IsBlocked":false,"VATTransactionType":"P","Charged":false,"CalculationBasis":0,"Percentage":0.21}]}),
         ),
         (
             "/vat/VatPercentages?",
@@ -2676,7 +2676,7 @@ fn stdio_purchase_upload_and_booking_is_confirmed_verified_and_single_use() {
     purchase_flow(None, false);
 }
 #[test]
-fn stdio_purchase_requires_real_elicitation_in_approval_mode() {
+fn stdio_purchase_current_vat_fallback_still_requires_real_elicitation() {
     purchase_flow(None, true);
 }
 #[test]
@@ -2780,6 +2780,8 @@ fn purchase_flow(failure: Option<PurchaseFailure>, strict: bool) {
                 json!({"d":[line]})
             } else if target.contains("/crm/Accounts?") {
                 json!({"d":[{"ID":ACCOUNT_ID,"Division":42,"Name":"Fixture","Code":"001","IsSupplier":true,"Blocked":false,"VATNumber":"NL-001","ChamberOfCommerce":"001"}]})
+            } else if strict && target.contains("/vat/VatPercentages?") {
+                json!({"d":[]})
             } else {
                 fixtures
                     .iter()
@@ -2870,7 +2872,7 @@ fn purchase_flow(failure: Option<PurchaseFailure>, strict: bool) {
         process.answer_prompt(
             5,
             json!({"name":"execute_purchase_invoice","arguments":args}),
-            preview["preview_id"].as_str().unwrap(),
+            "current_vat_rate_fallback",
             true,
         )["result"]["structuredContent"]
             .clone()
