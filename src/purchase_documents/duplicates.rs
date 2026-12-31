@@ -132,6 +132,26 @@ pub struct PurchaseDuplicateAssessment {
     interpretation: &'static str,
 }
 
+impl PurchaseDuplicateAssessment {
+    pub(crate) fn only_different_reference_matches(&self) -> bool {
+        // Every candidate must be visible in the approved preview, including linked documents.
+        self.coverage.accounting_candidate_count > 0
+            && self.candidates.len() == self.matched_candidate_count
+            && self.candidates.iter().all(|candidate| match candidate {
+                Candidate::AccountingEntry { evidence, .. } => {
+                    evidence.reference_comparison == "different"
+                        && evidence.reasons
+                            == ["same_currency_amount_magnitude_and_accounting_date_support"]
+                }
+                Candidate::PurchaseDocument { evidence, .. } => {
+                    !evidence.linked_accounting_entry_ids.is_empty()
+                        && evidence.reference_comparison
+                            == "supplier_invoice_reference_not_exposed_by_source"
+                }
+            })
+    }
+}
+
 type CandidateKey = (u8, u8, Reverse<Option<NaiveDate>>, Uuid);
 
 fn retain_candidate(

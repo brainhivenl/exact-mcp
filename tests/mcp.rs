@@ -2780,6 +2780,11 @@ fn purchase_flow(failure: Option<PurchaseFailure>, strict: bool) {
                 json!({"d":[line]})
             } else if target.contains("/crm/Accounts?") {
                 json!({"d":[{"ID":ACCOUNT_ID,"Division":42,"Name":"Fixture","Code":"001","IsSupplier":true,"Blocked":false,"VATNumber":"NL-001","ChamberOfCommerce":"001"}]})
+            } else if strict
+                && target.contains("/purchaseentry/PurchaseEntries?")
+                && target.contains("Supplier+eq+")
+            {
+                json!({"d":[{"EntryID":"88888888-8888-8888-8888-888888888888","Division":42,"Supplier":ACCOUNT_ID,"EntryNumber":986,"Journal":"P1","YourRef":"OTHER-0001","EntryDate":"2025-01-01","Currency":"EUR","AmountFC":-121}]})
             } else if strict && target.contains("/vat/VatPercentages?") {
                 json!({"d":[]})
             } else {
@@ -2858,6 +2863,13 @@ fn purchase_flow(failure: Option<PurchaseFailure>, strict: bool) {
     assert_eq!(preview["status"], "requires_confirmation", "{preview}");
     let mut args = json!({"preview_id":preview["preview_id"]});
     let result = if strict {
+        assert!(
+            preview["checks"]["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|w| w["code"] == "duplicate_date_amount_different_reference")
+        );
         let supplied=process.request(3,"tools/call",json!({"name":"execute_purchase_invoice","arguments":{"preview_id":preview["preview_id"],"confirmation":{"approved":true,"via":"chat","user_response":"yes"}}}));
         assert_eq!(supplied["result"]["isError"], true);
         let missing = process.request(

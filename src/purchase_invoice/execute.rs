@@ -48,6 +48,10 @@ fn unchanged(old: &Value, fresh: &Value) -> Result<()> {
     ] {
         ensure!(old[key] == fresh[key], "Purchase evidence changed: {key}");
     }
+    ensure!(
+        old["duplicate_assessment"]["candidates"] == fresh["duplicate_assessment"]["candidates"],
+        "Duplicate candidates changed; review again"
+    );
     let journal = |v: &Value| {
         let mut j = v["journal_period_evidence"].clone();
         j["retrieved_at"] = Value::Null;
@@ -639,6 +643,11 @@ mod tests {
         write_new(&file, &review).unwrap();
         assert!(load(root.path(), &id).is_ok());
         assert!(unexpired(&review).is_err());
+        let checks = json!({"status":"review_required","journal_period_evidence":{},"duplicate_assessment":{"candidates":[{"entry":{"your_ref":"A"}}]}});
+        assert!(unchanged(&checks, &checks).is_ok());
+        let mut fresh = checks.clone();
+        fresh["duplicate_assessment"]["candidates"][0]["entry"]["your_ref"] = json!("B");
+        assert!(unchanged(&checks, &fresh).is_err());
         let mut changed = review.clone();
         changed["expires_at"] = json!(u64::MAX);
         fs::write(file, serde_json::to_vec(&changed).unwrap()).unwrap();

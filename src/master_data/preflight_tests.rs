@@ -272,8 +272,8 @@ async fn preflight_known_blocked_missing_unknown_and_unfamiliar_source_constrain
             9,
             "EndDate",
             json!("2024-12-31"),
-            "blockers",
-            "vat_rate_not_found_for_invoice_date",
+            "warnings",
+            "current_vat_rate_fallback",
         ),
     ] {
         let mut bodies = sources();
@@ -296,8 +296,8 @@ async fn purchase_vat_falls_back_to_matching_current_rate_only_without_dated_evi
             "expired history",
             "EndDate",
             json!("2024-12-31"),
-            false,
-            false,
+            true,
+            true,
         ),
         ("dated mismatch", "Percentage", json!(0.21), false, false),
         ("dated beats current", "current", json!(0.21), true, false),
@@ -610,6 +610,54 @@ async fn preflight_foreign_currency_requires_review_without_conversion_or_rate_o
     assert_eq!(result["amount_reconciliation"]["proposed_gross"], "121.00");
     assert_eq!(result["default_currency"], "EUR");
     assert!(result.get("converted_amount").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn purchase_date_amount_match_requires_distinct_references_and_complete_review() {
+    for (reference, count, subject, warn) in [
+        (json!("E555048366"), 1, None, true),
+        (json!("E555048366"), 1, Some("Order E555048366"), true),
+        (json!("E555048366"), 1, Some("Order E555062468.001"), false),
+        (json!("e555062468.001"), 1, None, false),
+        (Value::Null, 1, None, false),
+        (json!("E555048366"), 11, None, false),
+    ] {
+        let mut bodies = sources();
+        bodies[1] = envelope((0..count).map(|i| json!({"EntryID":id(900+i),"Division":42,"Supplier":id(100),"EntryNumber":26600670+i,"Journal":"P1","YourRef":reference,"EntryDate":"2025-01-01","Currency":"EUR","AmountFC":-30.42})).collect());
+        if let Some(subject) = subject {
+            bodies[1]["d"][0]["Document"] = json!(id(800));
+            bodies[2] = envelope(vec![
+                json!({"ID":id(800),"Division":42,"Subject":subject,"Type":20,"Account":id(100)}),
+            ]);
+        }
+        bodies[8]["d"][0]["Code"] = json!("04");
+        bodies[8]["d"][0]["Percentage"] = json!(0.09);
+        bodies[9]["d"][0]["EndDate"] = json!("2024-12-31");
+        let mut args = args_value();
+        args["supplier_invoice_reference"] = json!("E555062468.001");
+        args["gross_amount_transaction_currency"] = json!("30.42");
+        args["lines"][0] = json!({"gl_account_id":id(200),"net_amount_transaction_currency":"27.91","supplier_vat_amount_transaction_currency":"2.51","vat_code":"04","vat_percentage":"0.09"});
+        let (result, blockers) = run_with_write_checks(bodies, args).await;
+        assert!(blockers.is_empty(), "{blockers:?}");
+        assert!(has(&result, "warnings", "current_vat_rate_fallback"));
+        assert_eq!(
+            has(
+                &result,
+                "warnings",
+                "duplicate_date_amount_different_reference"
+            ),
+            warn
+        );
+        assert_eq!(
+            has(
+                &result,
+                "blockers",
+                "duplicate_candidates_require_resolution"
+            ),
+            !warn
+        );
+        assert_eq!(result["status"] == "review_required", warn);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

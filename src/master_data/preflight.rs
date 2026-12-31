@@ -353,11 +353,9 @@ fn current_vat_fallback(vat: &VatCode, date: NaiveDate) -> Result<Option<Money>>
     let Some(current) = vat.percentage.as_ref().map(vat_rate).transpose()? else {
         return Ok(None);
     };
-    if vat.percentages.is_empty() {
-        return Ok(Some(current));
-    }
     let mut applicable = vat.percentages.iter().filter(|r| rate_may_apply(r, date));
     match (applicable.next(), applicable.next()) {
+        (None, _) => Ok(Some(current)),
         (Some(rate), None) if rate.type_code == Some(0) && rate.start_date.is_none() => {
             let undated = rate.percentage.as_ref().map(vat_rate).transpose()?;
             Ok((undated == Some(current)).then_some(current))
@@ -526,7 +524,9 @@ pub async fn preflight_purchase_booking(
         },
     )
     .await?;
-    if duplicate_assessment.matched_candidate_count > 0 {
+    if duplicate_assessment.only_different_reference_matches() {
+        findings.warn("duplicate_date_amount_different_reference", None, "Same currency, amount magnitude and date, but different supplier references. Check the listed entries and any linked documents against the invoice before approval.");
+    } else if duplicate_assessment.matched_candidate_count > 0 {
         findings.block("duplicate_candidates_require_resolution",None,"Fresh duplicate assessment found candidate records. This is not a confirmed duplicate verdict; every relevant candidate/link must be resolved before a new booking.");
     }
     findings.unknown("duplicate_coverage_incomplete",None,"Duplicate coverage cannot rule out duplicates, even with zero candidates; commercial proposals/external sources/document-content gaps remain explicit.");

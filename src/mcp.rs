@@ -146,7 +146,7 @@ impl FinanceServer {
     }
 
     #[tool(
-        description = "Review a staged PDF and host-extracted structured proposal for one EUR direct-G/L purchase invoice or credit. Map every source line to one-based booking lines, include descriptions, exact cent amounts, VAT code and fractional rate. Resolve supplier and inspect history first. No upload. Show original file, administration, supplier, lines, totals, terms, coding, evidence and all warnings/unknowns. Only a returned preview_id may be confirmed. Changes require a new preview.",
+        description = "Review a staged PDF and host-extracted structured proposal for one EUR direct-G/L purchase invoice or credit. Map every source line to one-based booking lines, include descriptions, exact cent amounts, VAT code and fractional rate. Resolve supplier and inspect history first. No upload. Show original file, administration, supplier, lines, totals, terms, coding, evidence and all warnings/unknowns. Show any current VAT fallback and compare date/amount candidates with different supplier references before approval. Only a returned preview_id may be confirmed. Changes require a new preview.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
