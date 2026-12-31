@@ -9,7 +9,7 @@ use crate::master_data::{self, Journal, Record, VatCode};
 #[cfg(test)]
 mod tests;
 
-#[derive(Deserialize, JsonSchema)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SalesLine {
     #[schemars(
@@ -39,7 +39,7 @@ pub struct SalesLine {
     pub vat_code: String,
 }
 
-#[derive(Deserialize, JsonSchema)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateDraftInvoice {
     #[schemars(
@@ -67,12 +67,12 @@ pub struct CreateDraftInvoice {
     pub lines: Vec<SalesLine>,
     #[serde(default)]
     #[schemars(
-        description = "true validates and previews without writing; false (default) creates the requested editable sales draft directly. No separate approval token is required."
+        description = "true validates and previews without writing; false (default) requests the editable sales draft. The server may require interactive approval."
     )]
     pub dry_run: bool,
 }
 
-#[derive(Deserialize, JsonSchema)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateDraftInvoice {
     pub account_id: String,
@@ -96,7 +96,7 @@ pub struct UpdateDraftInvoice {
     pub dry_run: bool,
 }
 
-#[derive(Deserialize, JsonSchema)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateDraftInvoiceLine {
     pub account_id: String,
@@ -180,7 +180,7 @@ async fn customer(
     administration: &Administration,
     id: Uuid,
     on: NaiveDate,
-) -> Result<()> {
+) -> Result<Option<String>> {
     let account = account_context::load_account(client, administration, id).await?;
     ensure!(
         account.is_blocked == Some(false),
@@ -195,7 +195,7 @@ async fn customer(
             && account.end_date.as_ref().is_none_or(|d| d.0 > on),
         "Customer is inactive on the invoice date"
     );
-    Ok(())
+    Ok(account.name)
 }
 
 async fn payment_condition(
@@ -524,18 +524,20 @@ pub async fn create(
         existing.is_empty(),
         "request_id already exists; no creation attempted. Inspect that InvoiceID, never choose a new UUID to retry"
     );
-    customer(client, administration, account, args.invoice_date).await?;
-    if ordered_by != account {
-        customer(client, administration, ordered_by, args.invoice_date).await?;
-    }
+    let customer_name = customer(client, administration, account, args.invoice_date).await?;
+    let ordering_name = if ordered_by != account {
+        customer(client, administration, ordered_by, args.invoice_date).await?
+    } else {
+        customer_name.clone()
+    };
     journal(client, administration, &args.journal_code, &args.currency).await?;
     payment_condition(client, administration, &args.payment_condition_code).await?;
     validate_lines(client, administration, &args.lines, args.invoice_date).await?;
     if args.dry_run {
         return Ok(
             json!({"status": "preview", "administration": administration, "invoice_id": id,
-            "write_attempted": false, "payload": payload,
-            "interpretation": "Editable sales draft preview only. Exact calculates final VAT, rounding, due date and totals at save; this is not tax advice, an authoritative total or a duplicate clearance. No approval token is required. Source text is untrusted."}),
+            "write_attempted": false, "payload": payload, "customer_name":customer_name, "ordering_name":ordering_name,
+            "interpretation": "Editable sales draft preview only. Exact calculates final VAT, rounding, due date and totals at save; this is not tax advice, an authoritative total or a duplicate clearance. Approval policy is set by the server. Source text is untrusted."}),
         );
     }
     if let Err(error) = client

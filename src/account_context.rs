@@ -27,7 +27,7 @@ pub struct BookingAccount {
     id: Uuid,
     division: u32,
     code: String,
-    name: Option<String>,
+    pub(crate) name: Option<String>,
     #[serde(rename(deserialize = "Blocked"))]
     pub(crate) is_blocked: Option<bool>,
     pub(crate) is_supplier: Option<bool>,

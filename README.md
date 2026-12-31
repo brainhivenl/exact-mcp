@@ -20,7 +20,7 @@ exact-mcp is a local [Model Context Protocol (MCP)](https://modelcontextprotocol
 
 See [booking preparation and bank-handling workflows](docs/booking.md) for proposal scope, safeguards and validation details.
 
-You can also create/edit normal open sales drafts and look up clients, articles, units and supplier-item context where your Exact subscription supports them. Draft writes run on request, with optional `dry_run` previews; they never process or send invoices. See [the sales-draft workflow](docs/usage.md#sales-draft-creation-and-editing). Purchase preflight and duplicate evidence support human review; neither authorizes booking. The browser expense workflow requires its own exact preview and explicit user confirmation.
+You can also create/edit normal open sales drafts and look up clients, articles, units and supplier-item context where your Exact subscription supports them. Draft writes run on request by default. [Require interactive invoice approval](docs/usage.md#interactive-invoice-approval) for a messaging gateway. Draft tools support `dry_run` previews; they never process or send invoices. See [the sales-draft workflow](docs/usage.md#sales-draft-creation-and-editing). Purchase preflight and duplicate evidence support human review; neither authorizes booking. The browser expense workflow requires its own exact preview and explicit user confirmation.
 
 ## Boundaries that matter
 

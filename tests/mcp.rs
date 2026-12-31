@@ -15,11 +15,20 @@ struct McpProcess {
     child: Child,
     stdin: Option<ChildStdin>,
     messages: Receiver<Result<Value, String>>,
+    modern: bool,
 }
 
 impl McpProcess {
     fn start(directory: &Path) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_exact-mcp"))
+        Self::with_approval(directory, false)
+    }
+    fn with_approval(directory: &Path, strict: bool) -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_exact-mcp"));
+        command.env_remove("EXACT_MCP_REQUIRE_APPROVAL");
+        if strict {
+            command.env("EXACT_MCP_REQUIRE_APPROVAL", "1");
+        }
+        let mut child = command
             .current_dir(directory)
             .args(["--data-dir"])
             .arg(directory)
@@ -55,6 +64,7 @@ impl McpProcess {
             child,
             stdin: Some(stdin),
             messages,
+            modern: false,
         }
     }
 
@@ -92,12 +102,73 @@ impl McpProcess {
         }
     }
 
+    fn answer_prompt(&mut self, id: u32, params: Value, expected: &str, yes: bool) -> Value {
+        if self.modern {
+            let mut params = params;
+            params["_meta"] = json!({"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{"elicitation":{"form":{}}},"io.modelcontextprotocol/clientInfo":{"name":"mock","version":"1"}});
+            let result = self.request(id, "tools/call", params.clone());
+            assert_eq!(result["result"]["resultType"], "input_required", "{result}");
+            let request = &result["result"]["inputRequests"]["approval"];
+            assert_eq!(request["method"], "elicitation/create");
+            assert!(
+                request["params"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains(expected)
+            );
+            params["requestState"] = result["result"]["requestState"].clone();
+            params["inputResponses"] =
+                json!({"approval":{"action":"accept","content":{"confirmed":yes}}});
+            return self.request(id + 100, "tools/call", params);
+        }
+        self.send(json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":params}));
+        let receive = |p: &Self| {
+            p.messages
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap()
+                .unwrap()
+        };
+        let prompt = receive(self);
+        assert_eq!(prompt["method"], "elicitation/create", "{prompt}");
+        assert!(
+            prompt["params"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(expected),
+            "{prompt}"
+        );
+        assert_eq!(
+            prompt["params"]["requestedSchema"]["properties"]["confirmed"]["type"],
+            "boolean"
+        );
+        self.send(json!({"jsonrpc":"2.0","id":prompt["id"],"result":{"action":"accept","content":{"confirmed":yes}}}));
+        let result = receive(self);
+        assert_eq!(result["id"], id, "{result}");
+        result
+    }
+    fn approvals(&mut self, modern: bool) {
+        self.modern = modern;
+        if modern {
+            let result = self.request(1, "server/discover", json!({"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{"elicitation":{"form":{}}}}}));
+            assert!(
+                result["result"]["supportedVersions"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("2026-07-28"))
+            );
+        } else {
+            self.initialize_with(true);
+        }
+    }
     fn initialize(&mut self) -> Value {
+        self.initialize_with(false)
+    }
+    fn initialize_with(&mut self, native: bool) -> Value {
         let response = self.request(
             1,
             "initialize",
             json!({
-                "protocolVersion": "2025-11-25", "capabilities": {},
+                "protocolVersion": "2025-11-25", "capabilities": if native {json!({"elicitation":{"form":{}}})}else{json!({})},
                 "clientInfo": {"name": "exact-mcp-test", "version": "1"}
             }),
         );
@@ -2434,6 +2505,14 @@ fn stdio_xml_bank_preview_returns_a_blocked_specimen_and_exposes_no_upload_actio
 
 #[test]
 fn stdio_sales_draft_creation_and_header_edit_write_without_an_approval_ceremony() {
+    sales_flow(false, false);
+}
+#[test]
+fn stdio_sales_approval_is_required_per_mutation() {
+    sales_flow(true, false);
+    sales_flow(true, true);
+}
+fn sales_flow(strict: bool, modern: bool) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -2492,9 +2571,26 @@ fn stdio_sales_draft_creation_and_header_edit_write_without_an_approval_ceremony
             ]
         };
         let mut replies = sources.clone();
-        replies.extend(sources);
+        if strict {
+            // No elicitation support, refusal, then the approved preview.
+            for _ in 0..if modern { 5 } else { 3 } {
+                replies.extend(sources.clone());
+            }
+        }
+        replies.extend(sources.clone());
         replies.push(("POST", "/salesinvoice/SalesInvoices ", json!({})));
         replies.extend(details(header.clone()));
+        if strict {
+            for _ in 0..if modern { 2 } else { 1 } {
+                replies.extend(details(header.clone()));
+                replies.push(("GET", "/crm/Accounts?", json!([account.clone()])));
+                replies.extend_from_slice(&sources[3..]);
+            }
+            for _ in 0..if modern { 2 } else { 1 } {
+                replies.extend(details(header.clone()));
+                replies.push(("GET", "/crm/Accounts?", json!([account.clone()])));
+            }
+        }
         replies.extend(details(header.clone()));
         replies.push(("GET", "/crm/Accounts?", json!([account.clone()])));
         replies.extend(details(header.clone()));
@@ -2514,7 +2610,7 @@ fn stdio_sales_draft_creation_and_header_edit_write_without_an_approval_ceremony
         }
     });
     let (_root, directory, _) = fixture_session(&base);
-    let mut process = McpProcess::start(&directory);
+    let mut process = McpProcess::with_approval(&directory, strict);
     process.initialize();
     let mut args = json!({"request_id":invoice,"account_id":ACCOUNT_ID,"ordered_by_id":ACCOUNT_ID,
         "journal_code":"70","currency":"EUR","invoice_date":"2025-01-01","dry_run":true,
@@ -2529,11 +2625,19 @@ fn stdio_sales_draft_creation_and_header_edit_write_without_an_approval_ceremony
         "{preview}"
     );
     args["dry_run"] = json!(false);
-    let created = process.request(
-        3,
-        "tools/call",
-        json!({"name":"create_draft_invoice","arguments":args}),
-    );
+    let create = json!({"name":"create_draft_invoice","arguments":args});
+    let created = if strict {
+        let denied = process.request(3, "tools/call", create.clone());
+        assert_eq!(denied["result"]["isError"], true, "{denied}");
+        process.shutdown();
+        process = McpProcess::with_approval(&directory, true);
+        process.approvals(modern);
+        let no = process.answer_prompt(5, create.clone(), "Custom services", false);
+        assert_eq!(no["result"]["structuredContent"]["status"], "cancelled");
+        process.answer_prompt(6, create, invoice, true)
+    } else {
+        process.request(3, "tools/call", create)
+    };
     assert_eq!(
         created["result"]["structuredContent"]["status"], "created",
         "{created}"
@@ -2545,8 +2649,19 @@ fn stdio_sales_draft_creation_and_header_edit_write_without_an_approval_ceremony
         "121"
     );
     assert_eq!(result["details"]["invoice"]["modified"], modified);
-    let edited = process.request(4,"tools/call",json!({"name":"update_draft_invoice","arguments":{
-        "account_id":ACCOUNT_ID,"invoice_id":invoice,"expected_modified":modified,"description":"Updated through MCP"}}));
+    let edit = json!({"name":"update_draft_invoice","arguments":{
+        "account_id":ACCOUNT_ID,"invoice_id":invoice,"expected_modified":modified,"description":"Updated through MCP"}});
+    let edited = if strict {
+        let replace = json!({"name":"update_draft_invoice_line","arguments":{"account_id":ACCOUNT_ID,"invoice_id":invoice,"line_id":line_id,"expected_modified":modified,"line":args["lines"][0]}});
+        let no = process.answer_prompt(7, replace, line_id, false);
+        assert_eq!(
+            no["result"]["structuredContent"]["status"], "cancelled",
+            "{no}"
+        );
+        process.answer_prompt(8, edit, "Updated through MCP", true)
+    } else {
+        process.request(4, "tools/call", edit)
+    };
     assert_eq!(
         edited["result"]["structuredContent"]["status"], "updated",
         "{edited}"
@@ -2558,24 +2673,28 @@ fn stdio_sales_draft_creation_and_header_edit_write_without_an_approval_ceremony
 
 #[test]
 fn stdio_purchase_upload_and_booking_is_confirmed_verified_and_single_use() {
-    purchase_flow(None);
+    purchase_flow(None, false);
+}
+#[test]
+fn stdio_purchase_requires_real_elicitation_in_approval_mode() {
+    purchase_flow(None, true);
 }
 #[test]
 fn stdio_purchase_lost_responses_are_not_retried() {
     for post in 1..=3 {
-        purchase_flow(Some(PurchaseFailure::LostResponse(post)));
+        purchase_flow(Some(PurchaseFailure::LostResponse(post)), false);
     }
 }
 #[test]
 fn stdio_purchase_different_saved_rate_is_never_reported_as_verified() {
-    purchase_flow(Some(PurchaseFailure::DifferentRate));
+    purchase_flow(Some(PurchaseFailure::DifferentRate), false);
 }
 #[derive(Copy, Clone, PartialEq)]
 enum PurchaseFailure {
     LostResponse(usize),
     DifferentRate,
 }
-fn purchase_flow(failure: Option<PurchaseFailure>) {
+fn purchase_flow(failure: Option<PurchaseFailure>, strict: bool) {
     use base64::{Engine, engine::general_purpose::STANDARD};
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -2687,18 +2806,26 @@ fn purchase_flow(failure: Option<PurchaseFailure>) {
     let (root, directory, _) = fixture_session(&base);
     let path = root.path().join("test.pdf");
     std::fs::write(&path, pdf).unwrap();
-    let mut process = McpProcess::start(&directory);
+    let mut process = McpProcess::with_approval(&directory, strict);
     process.initialize();
     let call = |process: &mut McpProcess, name: &str, args: Value| {
         let response = process.request(2, "tools/call", json!({"name":name,"arguments":args}));
         assert_ne!(response["result"]["isError"], true, "{response}");
         response["result"]["structuredContent"].clone()
     };
-    let staged = call(
-        &mut process,
-        "prepare_purchase_document",
-        json!({"path":path}),
-    );
+    let source = if strict {
+        let denied = process.request(
+            33,
+            "tools/call",
+            json!({"name":"prepare_purchase_document","arguments":{"path":path}}),
+        );
+        assert_eq!(denied["result"]["isError"], true);
+        json!({"file_name":"test.pdf","pdf_base64":STANDARD.encode(pdf)})
+    } else {
+        json!({"path":path})
+    };
+    let staged = call(&mut process, "prepare_purchase_document", source);
+    assert_eq!(staged["document"]["staged_path"].is_null(), strict);
     std::fs::remove_file(path).unwrap();
     let suppliers = call(
         &mut process,
@@ -2728,30 +2855,51 @@ fn purchase_flow(failure: Option<PurchaseFailure>) {
     let preview = call(&mut process, "preview_purchase_invoice", input.clone());
     assert_eq!(preview["status"], "requires_confirmation", "{preview}");
     let mut args = json!({"preview_id":preview["preview_id"]});
-    assert_eq!(
-        call(&mut process, "execute_purchase_invoice", args.clone())["status"],
-        "requires_confirmation"
-    );
-    if failure.is_none() {
-        let another = call(&mut process, "preview_purchase_invoice", input);
-        let cancelled = call(
-            &mut process,
-            "execute_purchase_invoice",
-            json!({"preview_id":another["preview_id"],"confirmation":{"approved":false,"via":"chat","user_response":"No"}}),
+    let result = if strict {
+        let supplied=process.request(3,"tools/call",json!({"name":"execute_purchase_invoice","arguments":{"preview_id":preview["preview_id"],"confirmation":{"approved":true,"via":"chat","user_response":"yes"}}}));
+        assert_eq!(supplied["result"]["isError"], true);
+        let missing = process.request(
+            4,
+            "tools/call",
+            json!({"name":"execute_purchase_invoice","arguments":args}),
         );
-        assert_eq!(cancelled["status"], "cancelled");
+        assert_eq!(missing["result"]["isError"], true);
+        process.shutdown();
+        process = McpProcess::with_approval(&directory, true);
+        process.approvals(true);
+        process.answer_prompt(
+            5,
+            json!({"name":"execute_purchase_invoice","arguments":args}),
+            preview["preview_id"].as_str().unwrap(),
+            true,
+        )["result"]["structuredContent"]
+            .clone()
+    } else {
         assert_eq!(
-            call(
+            call(&mut process, "execute_purchase_invoice", args.clone())["status"],
+            "requires_confirmation"
+        );
+        if failure.is_none() {
+            let another = call(&mut process, "preview_purchase_invoice", input);
+            let cancelled = call(
                 &mut process,
                 "execute_purchase_invoice",
-                json!({"preview_id":another["preview_id"],"confirmation":{"approved":true,"via":"chat","user_response":"Yes"}})
-            )["status"],
-            "cancelled"
-        );
-    }
-    args["confirmation"] =
-        json!({"approved":true,"via":"chat","user_response":"Yes, book this test invoice"});
-    let result = call(&mut process, "execute_purchase_invoice", args.clone());
+                json!({"preview_id":another["preview_id"],"confirmation":{"approved":false,"via":"chat","user_response":"No"}}),
+            );
+            assert_eq!(cancelled["status"], "cancelled");
+            assert_eq!(
+                call(
+                    &mut process,
+                    "execute_purchase_invoice",
+                    json!({"preview_id":another["preview_id"],"confirmation":{"approved":true,"via":"chat","user_response":"Yes"}})
+                )["status"],
+                "cancelled"
+            );
+        }
+        args["confirmation"] =
+            json!({"approved":true,"via":"chat","user_response":"Yes, book this test invoice"});
+        call(&mut process, "execute_purchase_invoice", args.clone())
+    };
     let expected = match failure {
         None => "verified",
         Some(PurchaseFailure::LostResponse(_)) => "outcome_unknown",
@@ -2763,7 +2911,7 @@ fn purchase_flow(failure: Option<PurchaseFailure>) {
         assert_eq!(result["attachment_id"], attachment);
     }
     process.shutdown();
-    let mut process = McpProcess::start(&directory);
+    let mut process = McpProcess::with_approval(&directory, strict);
     process.initialize();
     assert_eq!(
         call(&mut process, "execute_purchase_invoice", args)["status"],

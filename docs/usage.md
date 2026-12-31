@@ -81,12 +81,21 @@ Access depends on both the authorizing user/app and the administration’s Exact
 
 An unsupported package or denied permission returns an error, not an empty catalog. Optional project and supplier-item features are not prerequisites for direct G/L booking preparation. Purchase-document intake reads Type-20 documents; it does not depend on the separate commercial `purchase/PurchaseInvoices` workflow.
 
+## Interactive invoice approval
+
+For a trusted messaging gateway, set `EXACT_MCP_REQUIRE_APPROVAL=1` in the **server process** and restart it. Leave unset for the existing local workflow. Other values stop startup. In this mode:
+
+- Each sales draft creation, header edit or line replacement is validated and presented for confirmation. `dry_run: true` remains read-only. An affirmative reply triggers the normal checks again, including request identity or expected modification time. The line editor resets the discount to zero.
+- `execute_purchase_invoice` only accepts the reviewed `preview_id`, never a caller-provided `confirmation`. Review the complete preview before answering the summary. `prepare_purchase_document` denies all host paths. A trusted connector must supply the original attachment as `file_name` (basename) and `pdf_base64` (standard encoding, decoded maximum 20 MiB), without routing bytes through the model or logs. It must bind the attachment to the admitted turn and check the returned SHA-256 against the selected file. No staged host path is returned.
+- MCP 2026-07-28 uses [multi-round-trip requests](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr). Use automatic negotiation. The client handles `input_required` with a form and resubmits the same tool call with `requestState` and `inputResponses` outside tool arguments, on the same connection. The server stores up to 32 pending reviews per connection. Handles expire after 180 seconds and are single-use; a restart drops pending approvals. Earlier clients use server-initiated form elicitation. A shorter gateway timeout can apply.
+- Only `accept` with Boolean `confirmed: true` approves. Missing support, cancellation, stale state, changed action, or prompts exceeding 7,000 UTF-16 units do not authorize a write. Never retry a write with an uncertain result. This setting does **not** authenticate a Signal sender. Use only a trusted MCP client that forwards actual interactive replies, never unattended or model-generated answers. Limit tool access separately; this is not a bank workflow policy.
+
 ## Sales-draft creation and editing
 
 1. Resolve clients using `search_accounts`; explicitly choose bill-to (`account_id`) and ordering (`ordered_by_id`) companies. They may be the same UUID. These tools do not create clients.
 2. Find articles/services using `search_items` and `get_item_details`. Select a revenue G/L using explicit item/group context or `search_gl_accounts`, a sales VAT code with `search_vat_codes`, and a sales journal with `search_journals`. Clarify ambiguous matches. These tools do not create articles.
 3. Supply explicit quantity, standard unit and unit price in the invoice currency. `StandardSalesPrice` has unknown currency and is not a negotiated quote. No unit conversion, price-list lookup, discount inference or tax-eligibility decision is performed.
-4. Call `create_draft_invoice`. `dry_run: true` validates and previews without saving; omitted/false saves directly when the user requested creation. There is no mandatory preview approval token. The new caller-chosen `request_id` becomes the commercial `InvoiceID`; retain it for reconciliation.
+4. Call `create_draft_invoice`. `dry_run: true` validates and previews without saving; omitted/false requests a save, subject to the server’s [approval policy](#interactive-invoice-approval). The new caller-chosen `request_id` becomes the commercial `InvoiceID`; retain it for reconciliation.
 
 Example shape (replace UUID placeholders with verified selections; generate a new request UUID only for a genuinely new invoice):
 

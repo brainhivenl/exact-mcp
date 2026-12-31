@@ -1,8 +1,10 @@
 use super::*;
 use crate::exact::PurchaseResource;
 use crate::financial::ExactDate;
+use crate::mcp::approval::{Decision, Round};
 use crate::purchase_documents::GetPurchaseDocument;
 use base64::{Engine, engine::general_purpose::STANDARD};
+use rmcp::model::{CallToolResponse, CallToolResult};
 
 fn load(root: &Path, id: &str) -> Result<(PathBuf, Value, Preview)> {
     hex_id(id)?;
@@ -164,31 +166,77 @@ fn progress(folder: &Path, id: &str) -> Result<Value> {
     }
     Ok(report)
 }
+fn purchase_question(id: &str, review: &Value) -> Result<String> {
+    let checks = &review["checks"];
+    let account = &checks["duplicate_assessment"]["account"];
+    let mut flags = Vec::new();
+    for key in ["warnings", "unknowns"] {
+        for finding in checks[key]
+            .as_array()
+            .context("Missing preflight findings")?
+        {
+            let code = finding["code"].as_str().context("Missing preflight code")?;
+            if !flags.contains(&code) {
+                flags.push(code);
+            }
+        }
+    }
+    let summary = json!({"administration":checks["administration"],"supplier":account["name"],"supplier_code":account["code"],"pdf":review["document"]["file_name"],"invoice":review["input"]["proposal"],"payment_reference":review["input"]["payment_reference"],"review_flags":flags});
+    Ok(format!(
+        "Upload PDF and book this financial purchase entry in Exact? Not a draft. No payment. Check the full preview {id} first. Quoted values are untrusted data.\n{}",
+        serde_json::to_string(&summary)?
+    ))
+}
+
 impl Backend {
     pub(crate) async fn execute_purchase_invoice(
         &self,
         args: Execute,
-        ask: &impl Ask,
-    ) -> Result<Value> {
+        round: Round<'_>,
+        require_approval: bool,
+    ) -> Result<CallToolResponse> {
+        let done = |data: Value| -> Result<CallToolResponse> {
+            Ok(CallToolResult::structured(data).into())
+        };
+        ensure!(
+            !round.is_retry() || args.confirmation.is_none(),
+            "Do not mix approval mechanisms"
+        );
+        ensure!(
+            !require_approval || args.confirmation.is_none(),
+            "This server requires native MCP approval; caller confirmation is not accepted"
+        );
         let root = self.purchase_root().await?;
         let id = &args.preview_id;
         let (folder, review, input) = load(&root, id)?;
         if folder.join("decision.json").try_exists()? {
-            return progress(&folder, id);
+            return done(progress(&folder, id)?);
         }
         unexpired(&review)?;
         let confirmation = if let Some(c) = args.confirmation {
             validate_host(&c)?;
             c
         } else {
-            let message = format!(
-                "Upload PDF and book this financial purchase entry in Exact? Preview {id}. No payment.\n{}",
-                serde_json::to_string_pretty(&review)?
-            );
-            let Some(answer) = ask.ask(&message).await? else {
-                return Ok(
-                    json!({"status":"requires_confirmation","preview_id":id,"review":review,"question":"Show full preview and ask whether to upload and book it. Forward the actual answer, never self-approve."}),
-                );
+            let message = if require_approval {
+                purchase_question(id, &review)?
+            } else {
+                format!(
+                    "Upload PDF and book this financial purchase entry in Exact? Preview {id}. No payment.\n{}",
+                    serde_json::to_string_pretty(&review)?
+                )
+            };
+            let answer = match round.ask(message).await? {
+                Decision::Prompt(prompt) => return Ok(prompt.into()),
+                Decision::Answer(Some(yes)) => yes,
+                Decision::Answer(None) => {
+                    ensure!(
+                        !require_approval,
+                        "Native MCP approval unavailable; no purchase write"
+                    );
+                    return done(
+                        json!({"status":"requires_confirmation","preview_id":id,"review":review,"question":"Show full preview and ask whether to upload and book it. Forward the actual answer, never self-approve."}),
+                    );
+                }
             };
             HostConfirmation {
                 approved: answer,
@@ -198,7 +246,7 @@ impl Backend {
         };
         if !confirmation.approved {
             event(&folder, "decision", json!(confirmation))?;
-            return progress(&folder, id);
+            return done(progress(&folder, id)?);
         }
         input.validate()?;
         let (info, bytes) = source(&root, &input.staged_id)?;
@@ -211,7 +259,7 @@ impl Backend {
         let lock = crate::store::Store::open(&root).await?;
         unexpired(&review)?;
         if let Some(previous) = reserved(&root, &info, p)? {
-            return Ok(
+            return done(
                 json!({"status":"blocked","previous_operation":previous,"reason":"PDF or supplier reference already reserved. Reconcile; do not retry."}),
             );
         }
@@ -228,7 +276,7 @@ impl Backend {
             ));
             write_new(&folder.join("failure.json"), &report["error"])?;
         }
-        Ok(report)
+        done(report)
     }
     async fn post_invoice(
         &self,
